@@ -1,0 +1,3169 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Șah 3D Clasic</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Font Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Three.js și OrbitControls -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <!-- PeerJS pentru conexiune P2P (WebRTC Data + Audio/Video) fără server propriu -->
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <!-- QRCode.js pentru generare automată cod QR din linkul de invitație -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #2b1c13;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: manipulation;
+        }
+        #canvas-container {
+            position: fixed;
+            inset: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1;
+        }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.84);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, 0.62);
+            box-shadow: 0 8px 32px rgba(26, 36, 33, 0.14);
+        }
+        .dark-glass {
+            background: rgba(24, 28, 34, 0.90);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.30);
+        }
+        @keyframes pulseSubtle {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.04); }
+        }
+        .animate-status {
+            animation: pulseSubtle 2.2s infinite ease-in-out;
+        }
+        .mirror-video {
+            transform: scaleX(-1);
+        }
+        #video-call-panel {
+            touch-action: none;
+        }
+        #video-drag-handle {
+            cursor: grab;
+        }
+        #video-drag-handle:active {
+            cursor: grabbing;
+        }
+        #invite-qr-box img,
+        #invite-qr-box canvas {
+            margin: 0 auto;
+            border-radius: 8px;
+        }
+        /* Animație sertar meniu mobil/desktop */
+        .drawer-backdrop {
+            transition: opacity 0.25s ease;
+        }
+        .drawer-sheet {
+            transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Containerul principal 3D (ocupă 100% din ecran) -->
+    <div id="canvas-container"></div>
+
+    <!-- Notificare Toast -->
+    <div id="toast-banner" class="fixed top-16 sm:top-20 left-1/2 -translate-x-1/2 z-50 hidden pointer-events-none transition-all duration-300 w-max max-w-[92vw]">
+        <div class="dark-glass text-white text-xs sm:text-sm font-medium px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 border border-emerald-400/30">
+            <span id="toast-icon">🔗</span>
+            <span id="toast-text" class="truncate">Linkul de invitație a fost copiat!</span>
+        </div>
+    </div>
+
+    <!-- Panou Flotant Mutabil Apel Audio/Video WebRTC (optimizat și pentru telefon) -->
+    <div id="video-call-panel" class="fixed top-16 right-2.5 sm:top-20 sm:right-4 z-20 hidden pointer-events-auto w-44 sm:w-64 glass-panel rounded-2xl p-2 sm:p-2.5 shadow-2xl">
+        <div id="video-drag-handle" class="flex items-center justify-between mb-1.5 px-1 py-0.5 rounded-lg hover:bg-white/40 transition select-none">
+            <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-slate-400 text-xs leading-none">⋮⋮</span>
+                <span id="media-live-dot" class="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span>
+                <span id="video-panel-title" class="text-[11px] sm:text-xs font-bold text-slate-800 truncate">Apel Video Live</span>
+            </div>
+            <div class="flex items-center gap-0.5 shrink-0">
+                <button id="btn-reset-video-pos" type="button" class="text-slate-500 hover:text-slate-800 text-xs font-bold px-1.5 py-0.5 rounded-lg hover:bg-white/60 transition" aria-label="Reset video position">
+                    ⌖
+                </button>
+                <button id="btn-toggle-video-minimize" type="button" class="text-slate-500 hover:text-slate-800 text-xs font-bold px-1.5 py-0.5 rounded-lg hover:bg-white/60 transition" aria-label="Minimize video panel">
+                    —
+                </button>
+            </div>
+        </div>
+
+        <div id="video-call-body" class="space-y-1.5 sm:space-y-2">
+            <!-- Container Video Prieten (Remote) + PiP Video Propriu (Local) -->
+            <div class="relative w-full h-28 sm:h-40 rounded-xl overflow-hidden bg-slate-900 border border-slate-300/60 shadow-inner">
+                <video id="remote-video" autoplay playsinline class="w-full h-full object-cover hidden"></video>
+                
+                <div id="remote-video-fallback" class="absolute inset-0 flex flex-col items-center justify-center text-center p-1.5 bg-gradient-to-br from-slate-800 to-slate-900 text-slate-200">
+                    <div class="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/10 flex items-center justify-center text-base sm:text-lg mb-1">
+                        👤
+                    </div>
+                    <span id="remote-fallback-text" class="text-[10px] sm:text-[11px] font-medium text-slate-300 leading-tight">Se așteaptă video prieten...</span>
+                </div>
+
+                <span id="label-friend-badge" class="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/60 text-white text-[9px] sm:text-[10px] font-semibold backdrop-blur-sm">
+                    Prieten
+                </span>
+
+                <!-- Mini fereastră Video Propriu (Local Stream) -->
+                <div class="absolute top-1.5 right-1.5 w-12 h-10 sm:w-20 sm:h-14 rounded-lg overflow-hidden bg-slate-800 border border-white/40 shadow-md">
+                    <video id="local-video" autoplay muted playsinline class="w-full h-full object-cover mirror-video hidden"></video>
+                    <div id="local-video-fallback" class="w-full h-full flex items-center justify-center text-[9px] sm:text-[10px] text-slate-300 font-medium bg-slate-800">
+                        Tu
+                    </div>
+                    <span id="label-you-badge" class="absolute bottom-0.5 left-1 text-[8px] sm:text-[9px] font-bold text-white drop-shadow">Tu</span>
+                </div>
+            </div>
+
+            <div id="media-permission-notice" class="hidden text-[10px] sm:text-[11px] text-amber-900 bg-amber-50/95 border border-amber-200 rounded-xl p-1.5 leading-snug">
+                Permisiunea pentru cameră/microfon este oprită sau indisponibilă.
+            </div>
+
+            <div class="flex items-center justify-between gap-1 pt-0.5">
+                <button id="btn-toggle-mic" type="button" class="flex-1 py-1.5 sm:py-2 px-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1 transition active:scale-95">
+                    <span id="mic-icon">🎙️</span>
+                    <span id="mic-label" class="text-[10px] sm:text-[11px]">Mic</span>
+                </button>
+
+                <button id="btn-toggle-cam" type="button" class="flex-1 py-1.5 sm:py-2 px-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1 transition active:scale-95">
+                    <span id="cam-icon">📹</span>
+                    <span id="cam-label" class="text-[10px] sm:text-[11px]">Cam</span>
+                </button>
+
+                <button id="btn-request-media" type="button" class="py-1.5 sm:py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition active:scale-95" aria-label="Request media permissions">
+                    🔄
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- INTERFAȚA MINIMALISTĂ DE JOC: Doar Statusul Rândului + UN SINGUR BUTON DE MENIU -->
+    <div class="fixed inset-0 pointer-events-none z-10 flex flex-col justify-between p-2.5 sm:p-4">
+        <div class="flex items-center justify-between gap-2">
+            <!-- Pastilă compactă de status -->
+            <div class="glass-panel rounded-2xl px-3 py-2 sm:px-4 sm:py-2.5 flex items-center gap-2.5 pointer-events-auto max-w-[68vw] sm:max-w-md">
+                <div id="turn-indicator" class="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-[#f7f4eb] border-2 border-[#c5a059] shadow-sm shrink-0 transition-colors duration-300"></div>
+                <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                        <h1 id="app-title" class="text-xs sm:text-sm font-bold text-slate-800 leading-tight truncate">Șah 3D Clasic</h1>
+                        <span id="online-badge" class="hidden px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider rounded-full bg-emerald-600 text-white shrink-0">
+                            Online
+                        </span>
+                    </div>
+                    <p id="status-text" class="text-[11px] sm:text-xs font-medium text-slate-600 truncate">Rândul Albului</p>
+                </div>
+                <span id="check-badge" class="hidden ml-0.5 px-2 py-0.5 text-[10px] sm:text-xs font-bold uppercase tracking-wider rounded-full bg-amber-500 text-white shadow-sm animate-status shrink-0">
+                    Șah!
+                </span>
+            </div>
+
+            <!-- UN SINGUR BUTON PENTRU TOT MENIUL ȘI SETĂRILE -->
+            <button id="btn-open-menu" type="button" class="pointer-events-auto glass-panel hover:bg-white text-slate-900 rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 flex items-center gap-2 font-bold text-xs sm:text-sm shadow-lg active:scale-95 transition border border-white/70">
+                <svg class="w-5 h-5 text-slate-800" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/>
+                </svg>
+                <span data-i18n="menuBtn">Meniu</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- SERTAR UNIC DE MENIU & SETĂRI (Toate opțiunile adunate aici, optimizat telefon + desktop) -->
+    <div id="menu-drawer-overlay" class="fixed inset-0 z-30 hidden">
+        <!-- Fundal semi-transparent (apasă pentru a închide meniul) -->
+        <div id="menu-drawer-backdrop" class="drawer-backdrop fixed inset-0 bg-slate-950/45 backdrop-blur-xs opacity-0"></div>
+
+        <!-- Panoul de meniu (Bottom Sheet pe telefon / Side Drawer pe desktop) -->
+        <div id="menu-drawer-panel" class="drawer-sheet fixed bottom-0 left-0 right-0 sm:top-0 sm:bottom-0 sm:left-auto sm:right-0 sm:w-96 max-h-[88vh] sm:max-h-screen glass-panel rounded-t-3xl sm:rounded-none sm:rounded-l-3xl shadow-2xl flex flex-col overflow-hidden translate-y-full sm:translate-y-0 sm:translate-x-full">
+            
+            <!-- Mâner vizual pentru mobil + Header Meniu -->
+            <div class="pt-2.5 pb-3 px-5 border-b border-slate-200/70 flex flex-col shrink-0 bg-white/50">
+                <div class="w-10 h-1.5 rounded-full bg-slate-300 mx-auto mb-2.5 sm:hidden"></div>
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                        <span class="text-lg">♟️</span>
+                        <h2 id="menu-drawer-title" class="text-base sm:text-lg font-bold text-slate-900">Meniu & Setări</h2>
+                    </div>
+                    <button id="btn-close-menu" type="button" class="w-9 h-9 rounded-xl bg-slate-200/70 hover:bg-slate-300/80 text-slate-700 font-bold flex items-center justify-center transition active:scale-95">
+                        ✕
+                    </button>
+                </div>
+            </div>
+
+            <!-- Conținut scrollabil al meniului -->
+            <div class="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+
+                <!-- 1. Acțiuni Rapide Partidă -->
+                <div>
+                    <p id="menu-sec-game" class="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">Partidă</p>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button id="btn-new-game" type="button" class="py-3 px-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-[#f7f4eb] text-xs sm:text-sm font-semibold shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5">
+                            <svg class="w-4 h-4 text-[#d4af37]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/>
+                            </svg>
+                            <span data-i18n="newGameBtn">Joc Nou</span>
+                        </button>
+
+                        <button id="btn-undo" type="button" class="py-3 px-3 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold border border-slate-200 shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/>
+                            </svg>
+                            <span data-i18n="undoBtn">Înapoi</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 2. Mod de Joc & Limbă -->
+                <div class="space-y-2.5 bg-white/65 p-3.5 rounded-2xl border border-white/80">
+                    <div>
+                        <label for="game-mode" id="label-game-mode" class="block text-xs font-bold text-slate-700 mb-1">Mod de Joc</label>
+                        <select id="game-mode" class="w-full bg-white text-slate-800 text-sm font-semibold rounded-xl px-3 py-2.5 border border-slate-200 focus:outline-none cursor-pointer">
+                            <option value="ai-easy" data-i18n="modeAiEasy">Vs. AI (Ușor)</option>
+                            <option value="ai-medium" data-i18n="modeAiMedium" selected>Vs. AI (Mediu)</option>
+                            <option value="ai-hard" data-i18n="modeAiHard">Vs. AI (Dificil)</option>
+                            <option value="pvp" data-i18n="modePvp">2 Jucători (Local)</option>
+                            <option value="online" data-i18n="modeOnline">Online (Video + Joc)</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label for="view-device-select" id="label-view-device" class="block text-xs font-bold text-slate-700 mb-1">Vizualizare Ecran</label>
+                        <select id="view-device-select" class="w-full bg-white text-slate-800 text-sm font-semibold rounded-xl px-3 py-2.5 border border-slate-200 focus:outline-none cursor-pointer">
+                            <option value="auto" data-i18n="viewAuto" selected>Auto (Detectare)</option>
+                            <option value="pc" data-i18n="viewPc">PC / Desktop</option>
+                            <option value="phone" data-i18n="viewPhone">Smartphone / Mobil</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label for="language-select" id="label-language" class="block text-xs font-bold text-slate-700 mb-1">Limbă / Language</label>
+                        <select id="language-select" class="w-full bg-white text-slate-800 text-sm font-semibold rounded-xl px-3 py-2.5 border border-slate-200 focus:outline-none cursor-pointer">
+                            <option value="ro" selected>🇷🇴 Română (RO)</option>
+                            <option value="en">🇬🇧 English (EN)</option>
+                            <option value="it">🇮🇹 Italiano (IT)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- 3. Multiplayer Online, QR & Apel Video -->
+                <div>
+                    <p id="menu-sec-online" class="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">Online & Apel Video</p>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button id="btn-invite-friend" type="button" class="py-3 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5">
+                            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
+                            </svg>
+                            <span data-i18n="inviteFriend">Invită + QR</span>
+                        </button>
+
+                        <button id="btn-open-video-panel" type="button" class="py-3 px-3 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5">
+                            <span>📹</span>
+                            <span data-i18n="videoBtn">Fereastră Video</span>
+                        </button>
+                    </div>
+
+                    <!-- Card status conexiune online în meniu -->
+                    <div id="online-status-card" class="hidden mt-2 bg-white/80 rounded-2xl px-3.5 py-2.5 text-xs text-slate-700 border border-emerald-200">
+                        <div class="flex items-center justify-between gap-2 mb-1">
+                            <span class="font-bold text-slate-900 flex items-center gap-1.5">
+                                <span id="online-dot" class="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse"></span>
+                                <span id="online-conn-label">Așteptare prieten...</span>
+                            </span>
+                            <button id="btn-copy-link-mini" type="button" class="text-[11px] font-bold text-emerald-700 hover:underline" data-i18n="copyLinkMini">
+                                Copiază link
+                            </button>
+                        </div>
+                        <p id="online-role-label" class="text-[11px] text-slate-600">Joci cu Albul (Gazdă)</p>
+                    </div>
+                </div>
+
+                <!-- 4. Cameră 3D & Sunet -->
+                <div>
+                    <p id="menu-sec-view" class="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">Cameră 3D & Sunet</p>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button id="btn-camera-reset" type="button" class="py-2.5 px-3 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold border border-slate-200 transition active:scale-95 flex items-center justify-center gap-1.5">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/>
+                            </svg>
+                            <span data-i18n="cameraBtn">Resetează Cameră</span>
+                        </button>
+
+                        <button id="btn-auto-rotate" type="button" class="py-2.5 px-3 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold border border-slate-200 transition active:scale-95 flex items-center justify-center gap-1.5">
+                            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                            </svg>
+                            <span id="auto-rotate-label" class="truncate">Auto-Vedere: Oprit</span>
+                        </button>
+
+                        <button id="btn-sound" type="button" class="py-2.5 px-3 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold border border-slate-200 transition active:scale-95 flex items-center justify-center gap-1.5">
+                            <svg id="icon-sound-on" class="w-4 h-4 text-emerald-700" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/>
+                            </svg>
+                            <svg id="icon-sound-off" class="w-4 h-4 text-rose-600 hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15zM17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"/>
+                            </svg>
+                            <span id="sound-state-label">Sunet: Pornit</span>
+                        </button>
+
+                        <button id="btn-test-trumpet" type="button" class="py-2.5 px-3 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold border border-amber-200 transition active:scale-95 flex items-center justify-center gap-1.5">
+                            <span>🎺</span>
+                            <span data-i18n="fanfareBtn">Fanfară</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 5. Piese Capturate -->
+                <div class="bg-white/65 rounded-2xl p-3.5 border border-white/80 space-y-1.5">
+                    <p id="menu-sec-captured" class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Piese Capturate</p>
+                    <div class="flex items-center justify-between text-xs text-slate-700">
+                        <span class="font-semibold text-slate-900" data-i18n="capturedWhite">Capturate Alb:</span>
+                        <span id="captured-by-white" class="tracking-widest text-base min-h-[22px]">—</span>
+                    </div>
+                    <div class="flex items-center justify-between text-xs text-slate-700">
+                        <span class="font-semibold text-slate-900" data-i18n="capturedBlack">Capturate Negru:</span>
+                        <span id="captured-by-black" class="tracking-widest text-base min-h-[22px]">—</span>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Invitație Online (cu link, QR code automat și info permisiuni audio/video) -->
+    <div id="invite-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+        <div class="glass-panel rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div class="flex items-center justify-between mb-2">
+                <h2 id="invite-modal-title" class="text-base sm:text-lg font-bold text-slate-900">Joacă Online cu Apel Video</h2>
+                <button id="btn-close-invite" type="button" class="p-1.5 rounded-xl hover:bg-slate-200/70 text-slate-600 transition">✕</button>
+            </div>
+            <p id="invite-modal-desc" class="text-xs text-slate-600 mb-3 leading-relaxed">
+                Trimite linkul sau scanează codul QR de mai jos. Prietenul tău va intra direct în partidă cu piesele <strong>Negre</strong> și se va porni conversația <strong>Audio & Video</strong>.
+            </p>
+
+            <!-- Cod QR generat automat din linkul de invitație -->
+            <div class="mb-3 p-3 rounded-2xl bg-white/90 border border-slate-200/90 flex flex-col items-center justify-center gap-2">
+                <span id="qr-scan-label" class="text-[11px] font-semibold text-slate-700">Scanează codul QR pentru a intra</span>
+                <div id="invite-qr-box" class="p-2 bg-white rounded-xl border border-slate-100 shadow-sm min-h-[164px] min-w-[164px] flex items-center justify-center"></div>
+                <button id="btn-download-qr" type="button" class="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 hover:underline transition">
+                    ⬇ Descarcă QR (PNG)
+                </button>
+            </div>
+
+            <div class="flex items-center gap-2 mb-3">
+                <input id="invite-link-input" type="text" readonly class="w-full text-xs bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-slate-700 font-mono focus:outline-none" value="Se generează linkul...">
+                <button id="btn-copy-invite-modal" type="button" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 transition active:scale-95" data-i18n="copyBtn">
+                    Copiază
+                </button>
+            </div>
+
+            <div class="mb-3 p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-[11px] text-sky-900 flex items-center justify-between gap-2">
+                <span id="media-grant-info">📹 Permite accesul la <strong>cameră</strong> și <strong>microfon</strong> când browserul solicită acest lucru.</span>
+                <button id="btn-modal-grant-media" type="button" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold shrink-0 transition" data-i18n="activateBtn">
+                    Activează
+                </button>
+            </div>
+
+            <div id="invite-file-warning" class="hidden mb-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                <strong>Notă:</strong> Rulezi fișierul local (<code>file://</code>). Pentru conexiune din altă rețea și acces complet la cameră/microfon, găzduiește fișierul pe <strong>HTTPS</strong> (ex: Netlify Drop, GitHub Pages sau Vercel).
+            </div>
+
+            <div class="flex items-center justify-between text-xs text-slate-600 bg-slate-100/80 rounded-xl px-3.5 py-2.5">
+                <span class="flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-amber-500 animate-ping"></span>
+                    <span id="invite-modal-status">Se așteaptă conectarea prietenului...</span>
+                </span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Promovare Pion -->
+    <div id="promotion-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-900/45 backdrop-blur-sm p-4">
+        <div class="glass-panel rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl">
+            <h2 id="promo-title" class="text-lg font-bold text-slate-900 mb-1">Promovare Pion</h2>
+            <p id="promo-desc" class="text-xs text-slate-600 mb-5">Alege piesa în care dorești să transformi pionul:</p>
+            <div class="grid grid-cols-4 gap-2.5">
+                <button type="button" data-piece="q" class="promo-btn flex flex-col items-center justify-center p-3 rounded-2xl bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-400 transition shadow-sm">
+                    <span id="promo-icon-q" class="text-3xl mb-1">♕</span>
+                    <span class="text-xs font-semibold text-slate-800" data-i18n="pieceQueen">Regină</span>
+                </button>
+                <button type="button" data-piece="r" class="promo-btn flex flex-col items-center justify-center p-3 rounded-2xl bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-400 transition shadow-sm">
+                    <span id="promo-icon-r" class="text-3xl mb-1">♖</span>
+                    <span class="text-xs font-semibold text-slate-800" data-i18n="pieceRook">Turn</span>
+                </button>
+                <button type="button" data-piece="b" class="promo-btn flex flex-col items-center justify-center p-3 rounded-2xl bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-400 transition shadow-sm">
+                    <span id="promo-icon-b" class="text-3xl mb-1">♗</span>
+                    <span class="text-xs font-semibold text-slate-800" data-i18n="pieceBishop">Nebun</span>
+                </button>
+                <button type="button" data-piece="n" class="promo-btn flex flex-col items-center justify-center p-3 rounded-2xl bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-400 transition shadow-sm">
+                    <span id="promo-icon-n" class="text-3xl mb-1">♘</span>
+                    <span class="text-xs font-semibold text-slate-800" data-i18n="pieceKnight">Cal</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Sfârșit de Joc (Șah Mat / Remiză) -->
+    <div id="gameover-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+        <div class="dark-glass rounded-3xl p-7 max-w-md w-full text-center text-white shadow-2xl border border-amber-400/30">
+            <div id="gameover-icon" class="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-amber-300 to-amber-600 flex items-center justify-center text-3xl shadow-lg">
+                🏆
+            </div>
+            <h2 id="gameover-title" class="text-2xl font-bold tracking-tight text-[#f7f4eb] mb-2">Șah Mat!</h2>
+            <p id="gameover-subtitle" class="text-sm text-slate-300 mb-6">Albul a câștigat partida cu o strategie impecabilă!</p>
+            <div class="flex items-center justify-center gap-3">
+                <button id="btn-replay-fanfare" type="button" class="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-300 text-sm font-semibold border border-amber-400/30 transition">
+                    🎺 <span data-i18n="fanfareBtn">Fanfară</span>
+                </button>
+                <button id="btn-modal-new-game" type="button" class="px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 text-sm font-bold shadow-lg transition" data-i18n="playAgainBtn">
+                    Joacă din nou
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    /**
+     * =========================================================================
+     * 0. INTERNAȚIONALIZARE (RO / EN / IT)
+     * =========================================================================
+     */
+    const TRANSLATIONS = {
+        ro: {
+            pageTitle: 'Șah 3D Clasic',
+            labelViewDevice: 'Vizualizare Ecran',
+            viewAuto: 'Auto (Detectare)',
+            viewPc: 'PC / Desktop',
+            viewPhone: 'Smartphone / Mobil',
+            appTitle: 'Șah 3D Clasic',
+            menuBtn: 'Meniu',
+            menuDrawerTitle: 'Meniu & Setări',
+            menuSecGame: 'Partidă',
+            menuSecOnline: 'Online & Apel Video',
+            menuSecView: 'Cameră 3D & Sunet',
+            menuSecCaptured: 'Piese Capturate',
+            labelGameMode: 'Mod de Joc',
+            labelLanguage: 'Limbă / Language',
+            soundOnLabel: 'Sunet: Pornit',
+            soundOffLabel: 'Sunet: Oprit',
+            checkBadge: 'Șah!',
+            turnWhite: 'Rândul Albului',
+            turnBlack: 'Rândul Negrului',
+            yourTurnWhite: 'Rândul tău (Alb)',
+            oppTurnWhite: 'Rândul adversarului (Alb)',
+            yourTurnBlack: 'Rândul tău (Negru)',
+            oppTurnBlack: 'Rândul adversarului (Negru)',
+            waitingOpponentLink: 'Așteptare adversar pe link...',
+            connectingToHost: 'Se conectează la gazdă...',
+            aiThinking: 'AI-ul gândește...',
+            modeAiEasy: 'Vs. AI (Ușor)',
+            modeAiMedium: 'Vs. AI (Mediu)',
+            modeAiHard: 'Vs. AI (Dificil)',
+            modePvp: '2 Jucători (Local)',
+            modeOnline: 'Online (Video + Joc)',
+            inviteFriend: 'Invită + QR',
+            videoBtn: 'Fereastră Video',
+            fanfareBtn: 'Fanfară',
+            capturedWhite: 'Capturate Alb:',
+            capturedBlack: 'Capturate Negru:',
+            undoBtn: 'Înapoi',
+            cameraBtn: 'Resetează Cameră',
+            autoRotateOff: 'Auto-Vedere: Oprit',
+            autoRotateOn: 'Auto-Vedere: Pornit',
+            newGameBtn: 'Joc Nou',
+            videoPanelTitle: 'Apel Video Live',
+            friendBadge: 'Prieten',
+            youBadge: 'Tu',
+            remoteWaitingVideo: 'Se așteaptă video prieten...',
+            remoteConnectedNoLocal: 'Prieten conectat (fără video local)',
+            micLabel: 'Mic',
+            camLabel: 'Cam',
+            offLabel: 'Oprit',
+            mediaNoticeDefault: 'Permisiunea pentru cameră/microfon este oprită sau indisponibilă.',
+            mediaNoticeNoCam: 'Cameră indisponibilă — conectat doar cu microfonul.',
+            mediaNoticeDenied: 'Permisiuni refuzate. Apasă 🔄 după ce permiți accesul în browser.',
+            mediaNoticeInsecure: 'Browserul sau conexiunea nesecurizată (HTTP/file) nu permite accesul la cameră/microfon.',
+            onlineWaiting: 'Așteptare prieten...',
+            onlineRoleHost: 'Joci cu Albul (Gazdă)',
+            onlineConnecting: 'Se conectează...',
+            onlineRoleGuest: 'Joci cu Negrul (Oaspete)',
+            onlineConnected: 'Conectat cu prietenul',
+            onlineRoleBothWhite: 'Tu: Alb • Prietenul: Negru',
+            onlineRoleBothBlack: 'Tu: Negru • Prietenul: Alb',
+            onlineDisconnected: 'Deconectat',
+            onlineRoleLeft: 'Adversarul a părăsit partida',
+            copyLinkMini: 'Copiază link',
+            inviteModalTitle: 'Joacă Online cu Apel Video',
+            inviteModalDesc: 'Trimite linkul sau scanează codul QR de mai jos. Prietenul tău va intra direct în partidă cu piesele <strong>Negre</strong> și se va porni conversația <strong>Audio & Video</strong>.',
+            qrScanLabel: 'Scanează codul QR pentru a intra',
+            downloadQrBtn: '⬇ Descarcă QR (PNG)',
+            copyBtn: 'Copiază',
+            mediaGrantInfo: '📹 Permite accesul la <strong>cameră</strong> și <strong>microfon</strong> când browserul solicită acest lucru.',
+            activateBtn: 'Activează',
+            inviteFileWarning: '<strong>Notă:</strong> Rulezi fișierul local (<code>file://</code>). Pentru conexiune din altă rețea și acces complet la cameră/microfon, găzduiește fișierul pe <strong>HTTPS</strong> (ex: Netlify Drop, GitHub Pages sau Vercel).',
+            inviteModalStatus: 'Se așteaptă conectarea prietenului...',
+            promoTitle: 'Promovare Pion',
+            promoDesc: 'Alege piesa în care dorești să transformi pionul:',
+            pieceQueen: 'Regină',
+            pieceRook: 'Turn',
+            pieceBishop: 'Nebun',
+            pieceKnight: 'Cal',
+            playAgainBtn: 'Joacă din nou',
+            checkmateTitle: 'Șah Mat! Victorie!',
+            whiteWonSub: 'Albul a câștigat partida cu o strategie impecabilă!',
+            blackWonSub: 'Negrul a câștigat partida cu o strategie impecabilă!',
+            drawTitle: 'Remiză',
+            drawMaterialSub: 'Material insuficient pentru șah mat.',
+            drawStalemateSub: 'Partida s-a încheiat la egalitate (Pat).',
+            toastLinkCopied: 'Linkul de invitație a fost copiat!',
+            toastWaitFriend: '⏳ Așteaptă ca prietenul să intre pe linkul de invitație.',
+            toastFriendJoinedHost: '🎉 Prietenul s-a conectat! Tu joci cu Albul.',
+            toastFriendJoinedGuest: '🎉 Conectat la partidă! Tu joci cu Negrul.',
+            toastOpponentLeft: '⚠️ Adversarul s-a deconectat.',
+            toastOpponentReset: '🔄 Adversarul a început o partidă nouă!',
+            toastMicOn: '🎙️ Microfon pornit',
+            toastMicOff: '🔇 Microfon oprit (Mute)',
+            toastNoMic: '⚠️ Nu există microfon activ.',
+            toastCamOn: '📹 Cameră pornită',
+            toastCamOff: '🚫 Cameră oprită',
+            toastNoCam: '⚠️ Camera nu este disponibilă pe acest dispozitiv.',
+            toastRequestingMedia: '🔄 Se solicită permisiuni cameră și microfon...',
+            toastMediaGranted: '✅ Cameră și microfon activate!',
+            toastRoomError: '❌ Nu s-a putut conecta la cameră. Verifică linkul.',
+            toastNetError: '⚠️ Eroare conexiune rețea: ',
+            toastQrDownloaded: '📥 Codul QR a fost descărcat!'
+        },
+        en: {
+            pageTitle: 'Classic 3D Chess',
+            labelViewDevice: 'Screen View',
+            viewAuto: 'Auto (Detect)',
+            viewPc: 'PC / Desktop',
+            viewPhone: 'Smartphone / Mobile',
+            appTitle: 'Classic 3D Chess',
+            menuBtn: 'Menu',
+            menuDrawerTitle: 'Menu & Settings',
+            menuSecGame: 'Match',
+            menuSecOnline: 'Online & Video Call',
+            menuSecView: '3D Camera & Sound',
+            menuSecCaptured: 'Captured Pieces',
+            labelGameMode: 'Game Mode',
+            labelLanguage: 'Language',
+            soundOnLabel: 'Sound: On',
+            soundOffLabel: 'Sound: Off',
+            checkBadge: 'Check!',
+            turnWhite: "White's Turn",
+            turnBlack: "Black's Turn",
+            yourTurnWhite: 'Your Turn (White)',
+            oppTurnWhite: "Opponent's Turn (White)",
+            yourTurnBlack: 'Your Turn (Black)',
+            oppTurnBlack: "Opponent's Turn (Black)",
+            waitingOpponentLink: 'Waiting for opponent via link...',
+            connectingToHost: 'Connecting to host...',
+            aiThinking: 'AI is thinking...',
+            modeAiEasy: 'Vs. AI (Easy)',
+            modeAiMedium: 'Vs. AI (Medium)',
+            modeAiHard: 'Vs. AI (Hard)',
+            modePvp: '2 Players (Local)',
+            modeOnline: 'Online (Video + Game)',
+            inviteFriend: 'Invite + QR',
+            videoBtn: 'Video Window',
+            fanfareBtn: 'Fanfare',
+            capturedWhite: 'Captured by White:',
+            capturedBlack: 'Captured by Black:',
+            undoBtn: 'Undo',
+            cameraBtn: 'Reset Camera',
+            autoRotateOff: 'Auto-View: Off',
+            autoRotateOn: 'Auto-View: On',
+            newGameBtn: 'New Game',
+            videoPanelTitle: 'Live Video Call',
+            friendBadge: 'Friend',
+            youBadge: 'You',
+            remoteWaitingVideo: 'Waiting for friend video...',
+            remoteConnectedNoLocal: 'Friend connected (no local video)',
+            micLabel: 'Mic',
+            camLabel: 'Cam',
+            offLabel: 'Off',
+            mediaNoticeDefault: 'Camera/microphone permission is off or unavailable.',
+            mediaNoticeNoCam: 'Camera unavailable — connected with microphone only.',
+            mediaNoticeDenied: 'Permissions denied. Tap 🔄 after allowing access in your browser.',
+            mediaNoticeInsecure: 'Browser or insecure context (HTTP/file) blocks camera/microphone access.',
+            onlineWaiting: 'Waiting for friend...',
+            onlineRoleHost: 'Playing White (Host)',
+            onlineConnecting: 'Connecting...',
+            onlineRoleGuest: 'Playing Black (Guest)',
+            onlineConnected: 'Connected with friend',
+            onlineRoleBothWhite: 'You: White • Friend: Black',
+            onlineRoleBothBlack: 'You: Black • Friend: White',
+            onlineDisconnected: 'Disconnected',
+            onlineRoleLeft: 'Opponent left the game',
+            copyLinkMini: 'Copy link',
+            inviteModalTitle: 'Play Online with Video Call',
+            inviteModalDesc: 'Send the link or scan the QR code below. Your friend will join the match with the <strong>Black</strong> pieces and the <strong>Audio & Video</strong> call will start.',
+            qrScanLabel: 'Scan the QR code to join',
+            downloadQrBtn: '⬇ Download QR (PNG)',
+            copyBtn: 'Copy',
+            mediaGrantInfo: '📹 Allow access to <strong>camera</strong> and <strong>microphone</strong> when prompted by your browser.',
+            activateBtn: 'Enable',
+            inviteFileWarning: '<strong>Note:</strong> You are running locally (<code>file://</code>). For cross-network play and full camera/microphone access, host over <strong>HTTPS</strong> (e.g., Netlify Drop, GitHub Pages, or Vercel).',
+            inviteModalStatus: 'Waiting for friend to connect...',
+            promoTitle: 'Pawn Promotion',
+            promoDesc: 'Choose the piece to promote your pawn to:',
+            pieceQueen: 'Queen',
+            pieceRook: 'Rook',
+            pieceBishop: 'Bishop',
+            pieceKnight: 'Knight',
+            playAgainBtn: 'Play Again',
+            checkmateTitle: 'Checkmate! Victory!',
+            whiteWonSub: 'White won the match with an impeccable strategy!',
+            blackWonSub: 'Black won the match with an impeccable strategy!',
+            drawTitle: 'Draw',
+            drawMaterialSub: 'Insufficient material for checkmate.',
+            drawStalemateSub: 'The game ended in a draw (Stalemate).',
+            toastLinkCopied: 'Invite link copied to clipboard!',
+            toastWaitFriend: '⏳ Wait for your friend to open the invite link.',
+            toastFriendJoinedHost: '🎉 Friend connected! You are playing White.',
+            toastFriendJoinedGuest: '🎉 Connected to match! You are playing Black.',
+            toastOpponentLeft: '⚠️ Opponent disconnected.',
+            toastOpponentReset: '🔄 Opponent started a new game!',
+            toastMicOn: '🎙️ Microphone on',
+            toastMicOff: '🔇 Microphone muted',
+            toastNoMic: '⚠️ No active microphone.',
+            toastCamOn: '📹 Camera on',
+            toastCamOff: '🚫 Camera off',
+            toastNoCam: '⚠️ Camera is not available on this device.',
+            toastRequestingMedia: '🔄 Requesting camera and microphone permissions...',
+            toastMediaGranted: '✅ Camera and microphone enabled!',
+            toastRoomError: '❌ Could not connect to room. Check the link.',
+            toastNetError: '⚠️ Network error: ',
+            toastQrDownloaded: '📥 QR code downloaded!'
+        },
+        it: {
+            pageTitle: 'Scacchi 3D Classici',
+            labelViewDevice: 'Visualizzazione Schermo',
+            viewAuto: 'Auto (Rileva)',
+            viewPc: 'PC / Desktop',
+            viewPhone: 'Smartphone / Mobile',
+            appTitle: 'Scacchi 3D Classici',
+            menuBtn: 'Menu',
+            menuDrawerTitle: 'Menu e Impostazioni',
+            menuSecGame: 'Partita',
+            menuSecOnline: 'Online e Videochiamata',
+            menuSecView: 'Telecamera 3D e Audio',
+            menuSecCaptured: 'Pezzi Catturati',
+            labelGameMode: 'Modalità di Gioco',
+            labelLanguage: 'Lingua / Language',
+            soundOnLabel: 'Audio: Acceso',
+            soundOffLabel: 'Audio: Spento',
+            checkBadge: 'Scacco!',
+            turnWhite: 'Turno del Bianco',
+            turnBlack: 'Turno del Nero',
+            yourTurnWhite: 'Il tuo turno (Bianco)',
+            oppTurnWhite: "Turno dell'avversario (Bianco)",
+            yourTurnBlack: 'Il tuo turno (Nero)',
+            oppTurnBlack: "Turno dell'avversario (Nero)",
+            waitingOpponentLink: "In attesa dell'avversario tramite link...",
+            connectingToHost: "Connessione all'host...",
+            aiThinking: "L'IA sta pensando...",
+            modeAiEasy: 'Vs. IA (Facile)',
+            modeAiMedium: 'Vs. IA (Medio)',
+            modeAiHard: 'Vs. IA (Difficile)',
+            modePvp: '2 Giocatori (Locale)',
+            modeOnline: 'Online (Video + Gioco)',
+            inviteFriend: 'Invita + QR',
+            videoBtn: 'Finestra Video',
+            fanfareBtn: 'Fanfara',
+            capturedWhite: 'Catturati Bianco:',
+            capturedBlack: 'Catturati Nero:',
+            undoBtn: 'Annulla',
+            cameraBtn: 'Reimposta Camera',
+            autoRotateOff: 'Auto-Vista: Spento',
+            autoRotateOn: 'Auto-Vista: Acceso',
+            newGameBtn: 'Nuova Partita',
+            videoPanelTitle: 'Videochiamata Live',
+            friendBadge: 'Amico',
+            youBadge: 'Tu',
+            remoteWaitingVideo: "In attesa del video dell'amico...",
+            remoteConnectedNoLocal: 'Amico connesso (nessun video locale)',
+            micLabel: 'Mic',
+            camLabel: 'Cam',
+            offLabel: 'Spento',
+            mediaNoticeDefault: 'Il permesso per fotocamera/microfono è disattivato o non disponibile.',
+            mediaNoticeNoCam: 'Fotocamera non disponibile — connesso solo con il microfono.',
+            mediaNoticeDenied: 'Permessi negati. Tocca 🔄 dopo aver consentito l’accesso nel browser.',
+            mediaNoticeInsecure: 'Il browser o il contesto non sicuro (HTTP/file) blocca fotocamera/microfono.',
+            onlineWaiting: 'In attesa di un amico...',
+            onlineRoleHost: 'Giochi con il Bianco (Host)',
+            onlineConnecting: 'Connessione in corso...',
+            onlineRoleGuest: 'Giochi con il Nero (Ospite)',
+            onlineConnected: "Connesso con l'amico",
+            onlineRoleBothWhite: 'Tu: Bianco • Amico: Nero',
+            onlineRoleBothBlack: 'Tu: Nero • Amico: Bianco',
+            onlineDisconnected: 'Disconnesso',
+            onlineRoleLeft: 'L’avversario ha lasciato la partita',
+            copyLinkMini: 'Copia link',
+            inviteModalTitle: 'Gioca Online con Videochiamata',
+            inviteModalDesc: "Invia il link o scansiona il codice QR qui sotto. Il tuo amico entrerà in partita con i pezzi <strong>Neri</strong> e partirà la chiamata <strong>Audio e Video</strong>.",
+            qrScanLabel: 'Scansiona il codice QR per entrare',
+            downloadQrBtn: '⬇ Scarica QR (PNG)',
+            copyBtn: 'Copia',
+            mediaGrantInfo: '📹 Consenti l’accesso a <strong>fotocamera</strong> e <strong>microfono</strong> quando richiesto dal browser.',
+            activateBtn: 'Attiva',
+            inviteFileWarning: '<strong>Nota:</strong> Stai eseguendo il file in locale (<code>file://</code>). Per giocare tra reti diverse e avere accesso completo a fotocamera/microfono, ospita il file su <strong>HTTPS</strong> (es. Netlify Drop, GitHub Pages o Vercel).',
+            inviteModalStatus: "In attesa che l'amico si connetta...",
+            promoTitle: 'Promozione Pedone',
+            promoDesc: 'Scegli il pezzo in cui promuovere il pedone:',
+            pieceQueen: 'Regina',
+            pieceRook: 'Torre',
+            pieceBishop: 'Alfiere',
+            pieceKnight: 'Cavallo',
+            playAgainBtn: 'Gioca ancora',
+            checkmateTitle: 'Scacco Matto! Vittoria!',
+            whiteWonSub: 'Il Bianco ha vinto la partita con una strategia impeccabile!',
+            blackWonSub: 'Il Nero ha vinto la partita con una strategia impeccabile!',
+            drawTitle: 'Patta',
+            drawMaterialSub: 'Materiale insufficiente per dare scacco matto.',
+            drawStalemateSub: 'La partita è terminata in parità (Stallo).',
+            toastLinkCopied: 'Link di invito copiato!',
+            toastWaitFriend: "⏳ Attendi che l'amico apra il link di invito.",
+            toastFriendJoinedHost: "🎉 L'amico si è connesso! Giochi con il Bianco.",
+            toastFriendJoinedGuest: '🎉 Connesso alla partita! Giochi con il Nero.',
+            toastOpponentLeft: "⚠️ L'avversario si è disconnesso.",
+            toastOpponentReset: "🔄 L'avversario ha iniziato una nuova partita!",
+            toastMicOn: '🎙️ Microfono attivo',
+            toastMicOff: '🔇 Microfono disattivato',
+            toastNoMic: '⚠️ Nessun microfono attivo.',
+            toastCamOn: '📹 Fotocamera attiva',
+            toastCamOff: '🚫 Fotocamera spenta',
+            toastNoCam: '⚠️ Fotocamera non disponibile su questo dispositivo.',
+            toastRequestingMedia: '🔄 Richiesta permessi fotocamera e microfono...',
+            toastMediaGranted: '✅ Fotocamera e microfono attivati!',
+            toastRoomError: '❌ Impossibile connettersi alla stanza. Controlla il link.',
+            toastNetError: '⚠️ Errore di rete: ',
+            toastQrDownloaded: '📥 Codice QR scaricato!'
+        }
+    };
+
+    let currentLang = 'ro';
+    function t(key) {
+        return (TRANSLATIONS[currentLang] && TRANSLATIONS[currentLang][key]) || TRANSLATIONS.ro[key] || key;
+    }
+
+    function applyTranslations(lang) {
+        currentLang = TRANSLATIONS[lang] ? lang : 'ro';
+        document.documentElement.lang = currentLang;
+        document.title = t('pageTitle');
+
+        document.querySelectorAll('[data-i18n]').forEach(el => {
+            const key = el.getAttribute('data-i18n');
+            el.textContent = t(key);
+        });
+
+        document.getElementById('app-title').textContent = t('appTitle');
+        document.getElementById('check-badge').textContent = t('checkBadge');
+        document.getElementById('menu-drawer-title').textContent = t('menuDrawerTitle');
+        document.getElementById('menu-sec-game').textContent = t('menuSecGame');
+        document.getElementById('menu-sec-online').textContent = t('menuSecOnline');
+        document.getElementById('menu-sec-view').textContent = t('menuSecView');
+        document.getElementById('menu-sec-captured').textContent = t('menuSecCaptured');
+        document.getElementById('label-game-mode').textContent = t('labelGameMode');
+        document.getElementById('label-view-device').textContent = t('labelViewDevice');
+        document.getElementById('label-language').textContent = t('labelLanguage');
+        document.getElementById('sound-state-label').textContent = soundManager.enabled ? t('soundOnLabel') : t('soundOffLabel');
+
+        document.getElementById('video-panel-title').textContent = t('videoPanelTitle');
+        document.getElementById('label-friend-badge').textContent = t('friendBadge');
+        document.getElementById('label-you-badge').textContent = t('youBadge');
+        document.getElementById('invite-modal-title').textContent = t('inviteModalTitle');
+        document.getElementById('invite-modal-desc').innerHTML = t('inviteModalDesc');
+        document.getElementById('qr-scan-label').textContent = t('qrScanLabel');
+        document.getElementById('btn-download-qr').textContent = t('downloadQrBtn');
+        document.getElementById('media-grant-info').innerHTML = t('mediaGrantInfo');
+        document.getElementById('invite-file-warning').innerHTML = t('inviteFileWarning');
+        document.getElementById('promo-title').textContent = t('promoTitle');
+        document.getElementById('promo-desc').textContent = t('promoDesc');
+
+        document.getElementById('auto-rotate-label').textContent =
+            autoRotateCamera ? t('autoRotateOn') : t('autoRotateOff');
+
+        if (typeof onlineManager !== 'undefined') {
+            onlineManager.updateMediaButtonsUI();
+            if (!onlineManager.remoteStream) {
+                const fbText = document.getElementById('remote-fallback-text');
+                if (fbText) {
+                    fbText.textContent = onlineManager.isConnected
+                        ? t('remoteConnectedNoLocal')
+                        : t('remoteWaitingVideo');
+                }
+            }
+        }
+
+        if (typeof updateUI === 'function') {
+            updateUI();
+        }
+        if (typeof updateOnlineUIState === 'function') {
+            const mode = document.getElementById('game-mode').value;
+            if (mode === 'online') {
+                if (onlineManager.isConnected) updateOnlineUIState('connected');
+                else if (onlineManager.isHost) updateOnlineUIState('waiting');
+                else updateOnlineUIState('connecting');
+            }
+        }
+    }
+
+    /**
+     * =========================================================================
+     * 1. SISTEM AUDIO EFECTE JOC (Web Audio API)
+     * =========================================================================
+     */
+    class SoundManager {
+        constructor() {
+            this.ctx = null;
+            this.enabled = true;
+        }
+
+        init() {
+            if (!this.ctx) {
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                this.ctx = new AudioContext();
+            }
+            if (this.ctx.state === 'suspended') {
+                this.ctx.resume();
+            }
+        }
+
+        toggle() {
+            this.enabled = !this.enabled;
+            return this.enabled;
+        }
+
+        playSelect() {
+            if (!this.enabled) return;
+            this.init();
+            const now = this.ctx.currentTime;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(520, now);
+            osc.frequency.exponentialRampToValueAtTime(680, now + 0.045);
+
+            gain.gain.setValueAtTime(0.08, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.06);
+        }
+
+        playMove() {
+            if (!this.enabled) return;
+            this.init();
+            const now = this.ctx.currentTime;
+            const pitchJitter = 0.96 + Math.random() * 0.08;
+
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(195 * pitchJitter, now);
+            osc.frequency.exponentialRampToValueAtTime(75 * pitchJitter, now + 0.09);
+
+            gain.gain.setValueAtTime(0.24, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.11);
+
+            const clickOsc = this.ctx.createOscillator();
+            const clickGain = this.ctx.createGain();
+            clickOsc.type = 'sine';
+            clickOsc.frequency.setValueAtTime(920 * pitchJitter, now);
+            clickOsc.frequency.exponentialRampToValueAtTime(320, now + 0.025);
+
+            clickGain.gain.setValueAtTime(0.11, now);
+            clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+
+            clickOsc.connect(clickGain);
+            clickGain.connect(this.ctx.destination);
+            clickOsc.start(now);
+            clickOsc.stop(now + 0.035);
+        }
+
+        playCapture() {
+            if (!this.enabled) return;
+            this.init();
+            const now = this.ctx.currentTime;
+
+            [0, 0.055].forEach((offset, idx) => {
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'triangle';
+                const startFreq = idx === 0 ? 240 : 165;
+                osc.frequency.setValueAtTime(startFreq, now + offset);
+                osc.frequency.exponentialRampToValueAtTime(65, now + offset + 0.09);
+
+                gain.gain.setValueAtTime(0.26, now + offset);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.1);
+
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now + offset);
+                osc.stop(now + offset + 0.11);
+            });
+        }
+
+        playCheck() {
+            if (!this.enabled) return;
+            this.init();
+            const now = this.ctx.currentTime;
+            const notes = [440, 554.37];
+
+            notes.forEach((freq, i) => {
+                const t = now + i * 0.11;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, t);
+
+                gain.gain.setValueAtTime(0.001, t);
+                gain.gain.linearRampToValueAtTime(0.14, t + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(t);
+                osc.stop(t + 0.3);
+            });
+        }
+
+        playTrumpetNote(freq, startTime, duration, volume = 0.22) {
+            const osc1 = this.ctx.createOscillator();
+            const osc2 = this.ctx.createOscillator();
+            const filter = this.ctx.createBiquadFilter();
+            const gain = this.ctx.createGain();
+
+            osc1.type = 'sawtooth';
+            osc2.type = 'sawtooth';
+            osc1.frequency.setValueAtTime(freq, startTime);
+            osc2.frequency.setValueAtTime(freq * 1.0035, startTime);
+
+            filter.type = 'lowpass';
+            filter.Q.setValueAtTime(3.2, startTime);
+            filter.frequency.setValueAtTime(freq * 1.6, startTime);
+            filter.frequency.exponentialRampToValueAtTime(Math.min(freq * 6.5, 4800), startTime + 0.07);
+            filter.frequency.exponentialRampToValueAtTime(freq * 3.4, startTime + duration);
+
+            gain.gain.setValueAtTime(0.0001, startTime);
+            gain.gain.linearRampToValueAtTime(volume, startTime + 0.045);
+            gain.gain.setValueAtTime(volume * 0.85, startTime + duration - 0.06);
+            gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+            osc1.connect(filter);
+            osc2.connect(filter);
+            filter.connect(gain);
+            gain.connect(this.ctx.destination);
+
+            osc1.start(startTime);
+            osc2.start(startTime);
+            osc1.stop(startTime + duration + 0.02);
+            osc2.stop(startTime + duration + 0.02);
+        }
+
+        playVictoryTrumpets() {
+            if (!this.enabled) return;
+            this.init();
+            const now = this.ctx.currentTime + 0.05;
+
+            const melody = [
+                { freq: 523.25, time: 0.00, dur: 0.16, vol: 0.18 },
+                { freq: 659.25, time: 0.17, dur: 0.16, vol: 0.19 },
+                { freq: 783.99, time: 0.34, dur: 0.18, vol: 0.20 },
+                { freq: 1046.50, time: 0.54, dur: 0.42, vol: 0.24 },
+                { freq: 783.99, time: 1.00, dur: 0.18, vol: 0.20 },
+                { freq: 1046.50, time: 1.22, dur: 0.85, vol: 0.26 }
+            ];
+
+            const harmony = [
+                { freq: 523.25, time: 1.22, dur: 0.85, vol: 0.14 },
+                { freq: 659.25, time: 1.22, dur: 0.85, vol: 0.14 }
+            ];
+
+            melody.forEach(n => this.playTrumpetNote(n.freq, now + n.time, n.dur, n.vol));
+            harmony.forEach(n => this.playTrumpetNote(n.freq, now + n.time, n.dur, n.vol));
+        }
+    }
+
+    const soundManager = new SoundManager();
+
+    /**
+     * =========================================================================
+     * 2. MOTOR COMPLET DE REGULI DE ȘAH + AI ÎMBUNĂTĂȚIT
+     * =========================================================================
+     */
+    const PIECE_SYMBOLS = {
+        w: { k: '♔', q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' },
+        b: { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' }
+    };
+
+    const PIECE_VALUES = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
+
+    const PST = {
+        p: [
+            [ 0,  0,  0,  0,  0,  0,  0,  0],
+            [50, 50, 50, 50, 50, 50, 50, 50],
+            [10, 10, 20, 30, 30, 20, 10, 10],
+            [ 5,  5, 10, 25, 25, 10,  5,  5],
+            [ 0,  0,  0, 20, 20,  0,  0,  0],
+            [ 5, -5,-10,  0,  0,-10, -5,  5],
+            [ 5, 10, 10,-20,-20, 10, 10,  5],
+            [ 0,  0,  0,  0,  0,  0,  0,  0]
+        ],
+        n: [
+            [-50,-40,-30,-30,-30,-30,-40,-50],
+            [-40,-20,  0,  0,  0,  0,-20,-40],
+            [-30,  0, 10, 15, 15, 10,  0,-30],
+            [-30,  5, 15, 20, 20, 15,  5,-30],
+            [-30,  0, 15, 20, 20, 15,  0,-30],
+            [-30,  5, 10, 15, 15, 10,  5,-30],
+            [-40,-20,  0,  5,  5,  0,-20,-40],
+            [-50,-40,-30,-30,-30,-30,-40,-50]
+        ],
+        b: [
+            [-20,-10,-10,-10,-10,-10,-10,-20],
+            [-10,  0,  0,  0,  0,  0,  0,-10],
+            [-10,  0,  5, 10, 10,  5,  0,-10],
+            [-10,  5,  5, 10, 10,  5,  5,-10],
+            [-10,  0, 10, 10, 10, 10,  0,-10],
+            [-10, 10, 10, 10, 10, 10, 10,-10],
+            [-10,  5,  0,  0,  0,  0,  5,-10],
+            [-20,-10,-10,-10,-10,-10,-10,-20]
+        ],
+        r: [
+            [  0,  0,  0,  0,  0,  0,  0,  0],
+            [  5, 10, 10, 10, 10, 10, 10,  5],
+            [ -5,  0,  0,  0,  0,  0,  0, -5],
+            [ -5,  0,  0,  0,  0,  0,  0, -5],
+            [ -5,  0,  0,  0,  0,  0,  0, -5],
+            [ -5,  0,  0,  0,  0,  0,  0, -5],
+            [ -5,  0,  0,  0,  0,  0,  0, -5],
+            [  0,  0,  0,  5,  5,  0,  0,  0]
+        ],
+        q: [
+            [-20,-10,-10, -5, -5,-10,-10,-20],
+            [-10,  0,  0,  0,  0,  0,  0,-10],
+            [-10,  0,  5,  5,  5,  5,  0,-10],
+            [ -5,  0,  5,  5,  5,  5,  0, -5],
+            [  0,  0,  5,  5,  5,  5,  0, -5],
+            [-10,  5,  5,  5,  5,  5,  0,-10],
+            [-10,  0,  5,  0,  0,  0,  0,-10],
+            [-20,-10,-10, -5, -5,-10,-10,-20]
+        ],
+        k: [
+            [-30,-40,-40,-50,-50,-40,-40,-30],
+            [-30,-40,-40,-50,-50,-40,-40,-30],
+            [-30,-40,-40,-50,-50,-40,-40,-30],
+            [-30,-40,-40,-50,-50,-40,-40,-30],
+            [-20,-30,-30,-40,-40,-30,-30,-20],
+            [-10,-20,-20,-20,-20,-20,-20,-10],
+            [ 20, 20,  0,  0,  0,  0, 20, 20],
+            [ 20, 30, 10,  0,  0, 10, 30, 20]
+        ]
+    };
+
+    class ChessEngine {
+        constructor() {
+            this.reset();
+        }
+
+        reset() {
+            this.board = Array(8).fill(null).map(() => Array(8).fill(null));
+            const backRank = ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'];
+            for (let c = 0; c < 8; c++) {
+                this.board[0][c] = { type: backRank[c], color: 'b' };
+                this.board[1][c] = { type: 'p', color: 'b' };
+                this.board[6][c] = { type: 'p', color: 'w' };
+                this.board[7][c] = { type: backRank[c], color: 'w' };
+            }
+            this.turn = 'w';
+            this.castling = { wK: true, wQ: true, bK: true, bQ: true };
+            this.enPassant = null;
+            this.history = [];
+            this.captured = { w: [], b: [] };
+            this.lastMove = null;
+        }
+
+        cloneState() {
+            return {
+                board: this.board.map(row => row.map(cell => cell ? { ...cell } : null)),
+                turn: this.turn,
+                castling: { ...this.castling },
+                enPassant: this.enPassant ? { ...this.enPassant } : null,
+                captured: { w: [...this.captured.w], b: [...this.captured.b] },
+                lastMove: this.lastMove ? JSON.parse(JSON.stringify(this.lastMove)) : null
+            };
+        }
+
+        restoreState(state) {
+            this.board = state.board.map(row => row.map(cell => cell ? { ...cell } : null));
+            this.turn = state.turn;
+            this.castling = { ...state.castling };
+            this.enPassant = state.enPassant ? { ...state.enPassant } : null;
+            this.captured = { w: [...state.captured.w], b: [...state.captured.b] };
+            this.lastMove = state.lastMove ? JSON.parse(JSON.stringify(state.lastMove)) : null;
+        }
+
+        inBounds(r, c) {
+            return r >= 0 && r < 8 && c >= 0 && c < 8;
+        }
+
+        findKing(color) {
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const p = this.board[r][c];
+                    if (p && p.color === color && p.type === 'k') return { r, c };
+                }
+            }
+            return null;
+        }
+
+        getPseudoMoves(r, c, includeCastling = true) {
+            const piece = this.board[r][c];
+            if (!piece) return [];
+            const moves = [];
+            const { type, color } = piece;
+            const opp = color === 'w' ? 'b' : 'w';
+
+            const addMove = (tr, tc, extra = {}) => {
+                if (!this.inBounds(tr, tc)) return false;
+                const target = this.board[tr][tc];
+                if (!target) {
+                    moves.push({ from: { r, c }, to: { r: tr, c: tc }, ...extra });
+                    return true;
+                } else if (target.color === opp) {
+                    moves.push({ from: { r, c }, to: { r: tr, c: tc }, capture: target, ...extra });
+                    return false;
+                }
+                return false;
+            };
+
+            if (type === 'p') {
+                const dir = color === 'w' ? -1 : 1;
+                const startRow = color === 'w' ? 6 : 1;
+                const promoRow = color === 'w' ? 0 : 7;
+
+                if (this.inBounds(r + dir, c) && !this.board[r + dir][c]) {
+                    moves.push({
+                        from: { r, c },
+                        to: { r: r + dir, c },
+                        promotion: (r + dir === promoRow)
+                    });
+                    if (r === startRow && !this.board[r + 2 * dir][c]) {
+                        moves.push({
+                            from: { r, c },
+                            to: { r: r + 2 * dir, c },
+                            doublePawn: true
+                        });
+                    }
+                }
+
+                for (const dc of [-1, 1]) {
+                    const tr = r + dir;
+                    const tc = c + dc;
+                    if (!this.inBounds(tr, tc)) continue;
+                    const target = this.board[tr][tc];
+                    if (target && target.color === opp) {
+                        moves.push({
+                            from: { r, c },
+                            to: { r: tr, c: tc },
+                            capture: target,
+                            promotion: (tr === promoRow)
+                        });
+                    } else if (this.enPassant && this.enPassant.r === tr && this.enPassant.c === tc) {
+                        moves.push({
+                            from: { r, c },
+                            to: { r: tr, c: tc },
+                            capture: { type: 'p', color: opp },
+                            isEnPassant: true
+                        });
+                    }
+                }
+            } else if (type === 'n') {
+                const jumps = [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]];
+                jumps.forEach(([dr, dc]) => addMove(r + dr, c + dc));
+            } else if (type === 'b' || type === 'r' || type === 'q') {
+                const dirs = [];
+                if (type === 'b' || type === 'q') dirs.push([-1, -1], [-1, 1], [1, -1], [1, 1]);
+                if (type === 'r' || type === 'q') dirs.push([-1, 0], [1, 0], [0, -1], [0, 1]);
+                dirs.forEach(([dr, dc]) => {
+                    let tr = r + dr, tc = c + dc;
+                    while (addMove(tr, tc)) {
+                        tr += dr;
+                        tc += dc;
+                    }
+                });
+            } else if (type === 'k') {
+                for (let dr = -1; dr <= 1; dr++) {
+                    for (let dc = -1; dc <= 1; dc++) {
+                        if (dr !== 0 || dc !== 0) addMove(r + dr, c + dc);
+                    }
+                }
+                if (includeCastling && !this.isSquareAttacked(r, c, opp)) {
+                    const homeRow = color === 'w' ? 7 : 0;
+                    if (r === homeRow && c === 4) {
+                        const canKingSide = color === 'w' ? this.castling.wK : this.castling.bK;
+                        if (canKingSide && !this.board[homeRow][5] && !this.board[homeRow][6]) {
+                            const rook = this.board[homeRow][7];
+                            if (rook && rook.type === 'r' && rook.color === color &&
+                                !this.isSquareAttacked(homeRow, 5, opp) &&
+                                !this.isSquareAttacked(homeRow, 6, opp)) {
+                                moves.push({ from: { r, c }, to: { r: homeRow, c: 6 }, castling: 'K' });
+                            }
+                        }
+                        const canQueenSide = color === 'w' ? this.castling.wQ : this.castling.bQ;
+                        if (canQueenSide && !this.board[homeRow][3] && !this.board[homeRow][2] && !this.board[homeRow][1]) {
+                            const rook = this.board[homeRow][0];
+                            if (rook && rook.type === 'r' && rook.color === color &&
+                                !this.isSquareAttacked(homeRow, 3, opp) &&
+                                !this.isSquareAttacked(homeRow, 2, opp)) {
+                                moves.push({ from: { r, c }, to: { r: homeRow, c: 2 }, castling: 'Q' });
+                            }
+                        }
+                    }
+                }
+            }
+            return moves;
+        }
+
+        isSquareAttacked(r, c, byColor) {
+            for (let rr = 0; rr < 8; rr++) {
+                for (let cc = 0; cc < 8; cc++) {
+                    const p = this.board[rr][cc];
+                    if (p && p.color === byColor) {
+                        const pseudo = this.getPseudoMoves(rr, cc, false);
+                        if (pseudo.some(m => m.to.r === r && m.to.c === c)) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        isInCheck(color) {
+            const kingPos = this.findKing(color);
+            if (!kingPos) return false;
+            const opp = color === 'w' ? 'b' : 'w';
+            return this.isSquareAttacked(kingPos.r, kingPos.c, opp);
+        }
+
+        applyMoveRaw(move, promoChoice = 'q') {
+            const { from, to } = move;
+            const piece = this.board[from.r][from.c];
+            const opp = piece.color === 'w' ? 'b' : 'w';
+
+            if (move.isEnPassant) {
+                this.board[from.r][to.c] = null;
+            }
+
+            this.board[to.r][to.c] = piece;
+            this.board[from.r][from.c] = null;
+
+            if (move.promotion) {
+                this.board[to.r][to.c] = { type: promoChoice || 'q', color: piece.color };
+            }
+
+            if (move.castling === 'K') {
+                this.board[from.r][5] = this.board[from.r][7];
+                this.board[from.r][7] = null;
+            } else if (move.castling === 'Q') {
+                this.board[from.r][3] = this.board[from.r][0];
+                this.board[from.r][0] = null;
+            }
+
+            if (piece.type === 'k') {
+                if (piece.color === 'w') { this.castling.wK = false; this.castling.wQ = false; }
+                else { this.castling.bK = false; this.castling.bQ = false; }
+            }
+            if (piece.type === 'r') {
+                if (from.r === 7 && from.c === 0) this.castling.wQ = false;
+                if (from.r === 7 && from.c === 7) this.castling.wK = false;
+                if (from.r === 0 && from.c === 0) this.castling.bQ = false;
+                if (from.r === 0 && from.c === 7) this.castling.bK = false;
+            }
+            if (to.r === 7 && to.c === 0) this.castling.wQ = false;
+            if (to.r === 7 && to.c === 7) this.castling.wK = false;
+            if (to.r === 0 && to.c === 0) this.castling.bQ = false;
+            if (to.r === 0 && to.c === 7) this.castling.bK = false;
+
+            if (move.doublePawn) {
+                this.enPassant = { r: (from.r + to.r) / 2, c: from.c };
+            } else {
+                this.enPassant = null;
+            }
+
+            this.lastMove = { from: { ...from }, to: { ...to }, castling: move.castling || null };
+            this.turn = opp;
+        }
+
+        getLegalMovesForSquare(r, c) {
+            const piece = this.board[r][c];
+            if (!piece || piece.color !== this.turn) return [];
+            const pseudo = this.getPseudoMoves(r, c, true);
+            const legal = [];
+
+            for (const m of pseudo) {
+                const backup = this.cloneState();
+                this.applyMoveRaw(m, 'q');
+                if (!this.isInCheck(piece.color)) {
+                    legal.push(m);
+                }
+                this.restoreState(backup);
+            }
+            return legal;
+        }
+
+        getAllLegalMoves(color = this.turn) {
+            const all = [];
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const p = this.board[r][c];
+                    if (p && p.color === color) {
+                        const savedTurn = this.turn;
+                        this.turn = color;
+                        all.push(...this.getLegalMovesForSquare(r, c));
+                        this.turn = savedTurn;
+                    }
+                }
+            }
+            return all;
+        }
+
+        makeMove(move, promoChoice = 'q') {
+            this.history.push(this.cloneState());
+            if (move.capture) {
+                this.captured[this.turn].push(move.capture.type);
+            }
+            this.applyMoveRaw(move, promoChoice);
+        }
+
+        undo() {
+            if (this.history.length === 0) return false;
+            const prev = this.history.pop();
+            this.restoreState(prev);
+            return true;
+        }
+
+        isInsufficientMaterial() {
+            const pieces = [];
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const p = this.board[r][c];
+                    if (p && p.type !== 'k') pieces.push(p.type);
+                }
+            }
+            if (pieces.length === 0) return true;
+            if (pieces.length === 1 && (pieces[0] === 'b' || pieces[0] === 'n')) return true;
+            return false;
+        }
+
+        getGameStatus() {
+            const legalMoves = this.getAllLegalMoves(this.turn);
+            const inCheck = this.isInCheck(this.turn);
+            if (legalMoves.length === 0) {
+                if (inCheck) {
+                    return { over: true, type: 'checkmate', winner: this.turn === 'w' ? 'b' : 'w' };
+                }
+                return { over: true, type: 'stalemate', winner: null };
+            }
+            if (this.isInsufficientMaterial()) {
+                return { over: true, type: 'draw-material', winner: null };
+            }
+            return { over: false, inCheck };
+        }
+
+        evaluateBoard() {
+            let score = 0;
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const p = this.board[r][c];
+                    if (!p) continue;
+                    const pstRow = p.color === 'w' ? r : (7 - r);
+                    const positional = PST[p.type] ? PST[p.type][pstRow][c] : 0;
+                    const val = PIECE_VALUES[p.type] + positional;
+                    score += p.color === 'b' ? val : -val;
+                }
+            }
+            return score;
+        }
+
+        orderMoves(moves) {
+            return moves.sort((a, b) => {
+                const scoreA = (a.capture ? PIECE_VALUES[a.capture.type] * 10 : 0) + (a.promotion ? 800 : 0);
+                const scoreB = (b.capture ? PIECE_VALUES[b.capture.type] * 10 : 0) + (b.promotion ? 800 : 0);
+                return scoreB - scoreA;
+            });
+        }
+
+        getBestAIMove(difficulty = 'ai-medium') {
+            const moves = this.getAllLegalMoves('b');
+            if (moves.length === 0) return null;
+
+            if (difficulty === 'ai-easy') {
+                const captures = moves.filter(m => m.capture);
+                if (captures.length > 0 && Math.random() < 0.65) {
+                    return captures[Math.floor(Math.random() * captures.length)];
+                }
+                return moves[Math.floor(Math.random() * moves.length)];
+            }
+
+            const depth = difficulty === 'ai-hard' ? 2 : 1;
+            const orderedMoves = this.orderMoves([...moves]);
+            let bestScore = -Infinity;
+            let bestMoves = [];
+
+            for (const move of orderedMoves) {
+                const backup = this.cloneState();
+                this.applyMoveRaw(move, 'q');
+                const score = this.minimax(depth, -Infinity, Infinity, false);
+                this.restoreState(backup);
+
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestMoves = [move];
+                } else if (score === bestScore) {
+                    bestMoves.push(move);
+                }
+            }
+            return bestMoves[Math.floor(Math.random() * bestMoves.length)];
+        }
+
+        minimax(depth, alpha, beta, isMaximizing) {
+            if (depth === 0) return this.evaluateBoard();
+            const color = isMaximizing ? 'b' : 'w';
+            const moves = this.orderMoves(this.getAllLegalMoves(color));
+
+            if (moves.length === 0) {
+                if (this.isInCheck(color)) return isMaximizing ? (-99999 - depth) : (99999 + depth);
+                return 0;
+            }
+
+            if (isMaximizing) {
+                let maxEval = -Infinity;
+                for (const m of moves) {
+                    const backup = this.cloneState();
+                    this.applyMoveRaw(m, 'q');
+                    const ev = this.minimax(depth - 1, alpha, beta, false);
+                    this.restoreState(backup);
+                    maxEval = Math.max(maxEval, ev);
+                    alpha = Math.max(alpha, ev);
+                    if (beta <= alpha) break;
+                }
+                return maxEval;
+            } else {
+                let minEval = Infinity;
+                for (const m of moves) {
+                    const backup = this.cloneState();
+                    this.applyMoveRaw(m, 'q');
+                    const ev = this.minimax(depth - 1, alpha, beta, true);
+                    this.restoreState(backup);
+                    minEval = Math.min(minEval, ev);
+                    beta = Math.min(beta, ev);
+                    if (beta <= alpha) break;
+                }
+                return minEval;
+            }
+        }
+    }
+
+    /**
+     * =========================================================================
+     * 3. MULTIPLAYER ONLINE PEER-TO-PEER + APEL AUDIO/VIDEO (PeerJS / WebRTC)
+     * =========================================================================
+     */
+    class OnlineMultiplayerManager {
+        constructor() {
+            this.peer = null;
+            this.conn = null;
+            this.mediaCall = null;
+            this.localStream = null;
+            this.remoteStream = null;
+            this.roomId = null;
+            this.remotePeerId = null;
+            this.myColor = 'w';
+            this.isConnected = false;
+            this.isHost = false;
+            this.micEnabled = true;
+            this.camEnabled = true;
+        }
+
+        generateRoomCode() {
+            return 'sah3d-' + Math.random().toString(36).substring(2, 9);
+        }
+
+        getInviteUrl(roomId) {
+            const url = new URL(window.location.href);
+            url.searchParams.set('room', roomId);
+            return url.toString();
+        }
+
+        async requestLocalMedia() {
+            const noticeEl = document.getElementById('media-permission-notice');
+            const localVideo = document.getElementById('local-video');
+            const localFallback = document.getElementById('local-video-fallback');
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                if (noticeEl) {
+                    noticeEl.textContent = t('mediaNoticeInsecure');
+                    noticeEl.classList.remove('hidden');
+                }
+                return null;
+            }
+
+            if (this.localStream && this.localStream.active) {
+                return this.localStream;
+            }
+
+            try {
+                this.localStream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+                    audio: { echoCancellation: true, noiseSuppression: true }
+                });
+                this.micEnabled = true;
+                this.camEnabled = true;
+            } catch (errVideoAudio) {
+                console.warn('Acces Video+Audio refuzat sau indisponibil, încerc doar Audio:', errVideoAudio);
+                try {
+                    this.localStream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+                    this.micEnabled = true;
+                    this.camEnabled = false;
+                    if (noticeEl) {
+                        noticeEl.textContent = t('mediaNoticeNoCam');
+                        noticeEl.classList.remove('hidden');
+                    }
+                } catch (errAudioOnly) {
+                    console.warn('Permisiuni cameră și microfon refuzate:', errAudioOnly);
+                    this.localStream = null;
+                    this.micEnabled = false;
+                    this.camEnabled = false;
+                    if (noticeEl) {
+                        noticeEl.textContent = t('mediaNoticeDenied');
+                        noticeEl.classList.remove('hidden');
+                    }
+                    this.updateMediaButtonsUI();
+                    return null;
+                }
+            }
+
+            if (this.localStream) {
+                const hasVideoTrack = this.localStream.getVideoTracks().length > 0;
+                if (hasVideoTrack) {
+                    localVideo.srcObject = this.localStream;
+                    localVideo.classList.remove('hidden');
+                    localFallback.classList.add('hidden');
+                    if (noticeEl) noticeEl.classList.add('hidden');
+                } else {
+                    localVideo.classList.add('hidden');
+                    localFallback.classList.remove('hidden');
+                }
+            }
+
+            this.updateMediaButtonsUI();
+
+            if (this.isConnected && this.remotePeerId && this.peer && this.localStream) {
+                this.startMediaCall(this.remotePeerId);
+            }
+
+            return this.localStream;
+        }
+
+        toggleMicrophone() {
+            if (!this.localStream) {
+                this.requestLocalMedia();
+                return;
+            }
+            const audioTracks = this.localStream.getAudioTracks();
+            if (audioTracks.length > 0) {
+                this.micEnabled = !this.micEnabled;
+                audioTracks.forEach(track => { track.enabled = this.micEnabled; });
+                this.updateMediaButtonsUI();
+                showToast(this.micEnabled ? t('toastMicOn') : t('toastMicOff'));
+            } else {
+                showToast(t('toastNoMic'));
+            }
+        }
+
+        toggleCamera() {
+            if (!this.localStream) {
+                this.requestLocalMedia();
+                return;
+            }
+            const videoTracks = this.localStream.getVideoTracks();
+            const localVideo = document.getElementById('local-video');
+            const localFallback = document.getElementById('local-video-fallback');
+
+            if (videoTracks.length > 0) {
+                this.camEnabled = !this.camEnabled;
+                videoTracks.forEach(track => { track.enabled = this.camEnabled; });
+                if (this.camEnabled) {
+                    localVideo.classList.remove('hidden');
+                    localFallback.classList.add('hidden');
+                } else {
+                    localVideo.classList.add('hidden');
+                    localFallback.classList.remove('hidden');
+                }
+                this.updateMediaButtonsUI();
+                showToast(this.camEnabled ? t('toastCamOn') : t('toastCamOff'));
+            } else {
+                showToast(t('toastNoCam'));
+            }
+        }
+
+        updateMediaButtonsUI() {
+            const micBtn = document.getElementById('btn-toggle-mic');
+            const micIcon = document.getElementById('mic-icon');
+            const micLabel = document.getElementById('mic-label');
+
+            const camBtn = document.getElementById('btn-toggle-cam');
+            const camIcon = document.getElementById('cam-icon');
+            const camLabel = document.getElementById('cam-label');
+
+            const liveDot = document.getElementById('media-live-dot');
+
+            if (this.micEnabled && this.localStream && this.localStream.getAudioTracks().length > 0) {
+                micBtn.className = 'flex-1 py-1.5 sm:py-2 px-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1 transition active:scale-95';
+                micIcon.textContent = '🎙️';
+                micLabel.textContent = t('micLabel');
+            } else {
+                micBtn.className = 'flex-1 py-1.5 sm:py-2 px-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1 transition active:scale-95';
+                micIcon.textContent = '🔇';
+                micLabel.textContent = t('offLabel');
+            }
+
+            if (this.camEnabled && this.localStream && this.localStream.getVideoTracks().length > 0) {
+                camBtn.className = 'flex-1 py-1.5 sm:py-2 px-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1 transition active:scale-95';
+                camIcon.textContent = '📹';
+                camLabel.textContent = t('camLabel');
+            } else {
+                camBtn.className = 'flex-1 py-1.5 sm:py-2 px-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1 transition active:scale-95';
+                camIcon.textContent = '🚫';
+                camLabel.textContent = t('offLabel');
+            }
+
+            if (liveDot) {
+                liveDot.className = (this.remoteStream || this.localStream)
+                    ? 'w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0'
+                    : 'w-2 h-2 rounded-full bg-slate-400 shrink-0';
+            }
+        }
+
+        startMediaCall(targetPeerId) {
+            if (!this.peer || !targetPeerId || !this.localStream) return;
+            try {
+                if (this.mediaCall) {
+                    this.mediaCall.close();
+                }
+                const call = this.peer.call(targetPeerId, this.localStream);
+                this.bindMediaCallEvents(call);
+            } catch (e) {
+                console.error('Eroare la inițierea apelului video:', e);
+            }
+        }
+
+        bindMediaCallEvents(call) {
+            if (!call) return;
+            this.mediaCall = call;
+
+            call.on('stream', (incomingStream) => {
+                this.remoteStream = incomingStream;
+                const remoteVideo = document.getElementById('remote-video');
+                const remoteFallback = document.getElementById('remote-video-fallback');
+
+                remoteVideo.srcObject = incomingStream;
+                remoteVideo.classList.remove('hidden');
+                remoteFallback.classList.add('hidden');
+                this.updateMediaButtonsUI();
+            });
+
+            call.on('close', () => {
+                this.clearRemoteVideo();
+            });
+
+            call.on('error', (err) => {
+                console.warn('Eroare apel media:', err);
+                this.clearRemoteVideo();
+            });
+        }
+
+        clearRemoteVideo() {
+            this.remoteStream = null;
+            const remoteVideo = document.getElementById('remote-video');
+            const remoteFallback = document.getElementById('remote-video-fallback');
+            const remoteFallbackText = document.getElementById('remote-fallback-text');
+            if (remoteVideo) {
+                remoteVideo.srcObject = null;
+                remoteVideo.classList.add('hidden');
+            }
+            if (remoteFallback) {
+                remoteFallback.classList.remove('hidden');
+            }
+            if (remoteFallbackText) {
+                remoteFallbackText.textContent = t('remoteWaitingVideo');
+            }
+            this.updateMediaButtonsUI();
+        }
+
+        stopLocalMedia() {
+            if (this.localStream) {
+                this.localStream.getTracks().forEach(track => track.stop());
+                this.localStream = null;
+            }
+            const localVideo = document.getElementById('local-video');
+            const localFallback = document.getElementById('local-video-fallback');
+            if (localVideo) {
+                localVideo.srcObject = null;
+                localVideo.classList.add('hidden');
+            }
+            if (localFallback) {
+                localFallback.classList.remove('hidden');
+            }
+        }
+
+        destroy() {
+            if (this.mediaCall) {
+                try { this.mediaCall.close(); } catch (e) {}
+                this.mediaCall = null;
+            }
+            this.clearRemoteVideo();
+            this.stopLocalMedia();
+
+            if (this.conn) {
+                try { this.conn.close(); } catch (e) {}
+                this.conn = null;
+            }
+            if (this.peer) {
+                try { this.peer.destroy(); } catch (e) {}
+                this.peer = null;
+            }
+            this.isConnected = false;
+            this.roomId = null;
+            this.remotePeerId = null;
+        }
+
+        setupPeerIncomingCallHandler() {
+            if (!this.peer) return;
+            this.peer.on('call', async (incomingCall) => {
+                if (!this.localStream) {
+                    await this.requestLocalMedia();
+                }
+                if (this.localStream) {
+                    incomingCall.answer(this.localStream);
+                } else {
+                    incomingCall.answer();
+                }
+                this.bindMediaCallEvents(incomingCall);
+            });
+        }
+
+        async createRoom(onReady) {
+            this.destroy();
+            this.isHost = true;
+            this.myColor = 'w';
+            this.roomId = this.generateRoomCode();
+
+            showVideoCallPanel(true);
+            await this.requestLocalMedia();
+
+            const inviteUrl = this.getInviteUrl(this.roomId);
+            window.history.replaceState({}, '', inviteUrl);
+
+            this.peer = new Peer(this.roomId, { debug: 1 });
+            this.setupPeerIncomingCallHandler();
+
+            this.peer.on('open', () => {
+                updateOnlineUIState('waiting');
+                if (onReady) onReady(inviteUrl);
+            });
+
+            this.peer.on('connection', (connection) => {
+                if (this.conn && this.isConnected) {
+                    connection.close();
+                    return;
+                }
+                this.conn = connection;
+                this.remotePeerId = connection.peer;
+                this.setupConnectionEvents();
+            });
+
+            this.peer.on('error', (err) => {
+                console.error('PeerJS error:', err);
+                showToast(t('toastNetError') + err.type);
+            });
+        }
+
+        async joinRoom(targetRoomId) {
+            this.destroy();
+            this.isHost = false;
+            this.myColor = 'b';
+            this.roomId = targetRoomId;
+            this.remotePeerId = targetRoomId;
+
+            showVideoCallPanel(true);
+            await this.requestLocalMedia();
+
+            updateOnlineUIState('connecting');
+            this.peer = new Peer({ debug: 1 });
+            this.setupPeerIncomingCallHandler();
+
+            this.peer.on('open', () => {
+                this.conn = this.peer.connect(targetRoomId, { reliable: true });
+                this.setupConnectionEvents();
+            });
+
+            this.peer.on('error', (err) => {
+                console.error('PeerJS join error:', err);
+                updateOnlineUIState('disconnected');
+                showToast(t('toastRoomError'));
+            });
+        }
+
+        setupConnectionEvents() {
+            if (!this.conn) return;
+
+            this.conn.on('open', () => {
+                this.isConnected = true;
+                this.remotePeerId = this.conn.peer;
+                updateOnlineUIState('connected');
+                closeInviteModal();
+                soundManager.playCheck();
+                showToast(this.isHost ? t('toastFriendJoinedHost') : t('toastFriendJoinedGuest'));
+
+                if (this.localStream && this.remotePeerId) {
+                    this.startMediaCall(this.remotePeerId);
+                } else {
+                    const fallbackText = document.getElementById('remote-fallback-text');
+                    if (fallbackText) fallbackText.textContent = t('remoteConnectedNoLocal');
+                }
+
+                smoothMoveCamera(this.myColor);
+                updateUI();
+            });
+
+            this.conn.on('data', (data) => {
+                if (!data || typeof data !== 'object') return;
+
+                if (data.type === 'move') {
+                    executeMove(data.move, data.promoChoice || 'q', true);
+                } else if (data.type === 'reset') {
+                    resetGameLocalOnly();
+                    showToast(t('toastOpponentReset'));
+                }
+            });
+
+            this.conn.on('close', () => {
+                this.isConnected = false;
+                this.clearRemoteVideo();
+                updateOnlineUIState('disconnected');
+                showToast(t('toastOpponentLeft'));
+                updateUI();
+            });
+
+            this.conn.on('error', () => {
+                this.isConnected = false;
+                updateOnlineUIState('disconnected');
+            });
+        }
+
+        sendMove(move, promoChoice) {
+            if (this.conn && this.isConnected) {
+                this.conn.send({
+                    type: 'move',
+                    move: {
+                        from: move.from,
+                        to: move.to,
+                        capture: move.capture || null,
+                        promotion: move.promotion || false,
+                        doublePawn: move.doublePawn || false,
+                        isEnPassant: move.isEnPassant || false,
+                        castling: move.castling || null
+                    },
+                    promoChoice
+                });
+            }
+        }
+
+        sendReset() {
+            if (this.conn && this.isConnected) {
+                this.conn.send({ type: 'reset' });
+            }
+        }
+    }
+
+    const onlineManager = new OnlineMultiplayerManager();
+
+    /**
+     * =========================================================================
+     * 4. SCENA 3D THREE.JS (Peisaj Calm FĂRĂ COPACI, Tabla Alb/Negru, Piese)
+     * =========================================================================
+     */
+    const chess = new ChessEngine();
+    let scene, camera, renderer, controls;
+    let boardGroup, piecesGroup, highlightsGroup, cloudsGroup, waterMesh;
+    const squareMeshes = [];
+    const pieceMeshes = [];
+    const animations = [];
+    let cameraAnim = null;
+
+    let selectedSquare = null;
+    let currentLegalMoves = [];
+    let pendingPromotionMove = null;
+    let isAIThinking = false;
+    let autoRotateCamera = false;
+
+    const SQUARE_SIZE = 1.15;
+    const BOARD_OFFSET = (7 * SQUARE_SIZE) / 2;
+
+    function boardToWorld(r, c) {
+        return {
+            x: (c * SQUARE_SIZE) - BOARD_OFFSET,
+            z: (r * SQUARE_SIZE) - BOARD_OFFSET
+        };
+    }
+
+    let viewMode = 'auto';
+
+    function isSmartphoneView() {
+        if (viewMode === 'phone') return true;
+        if (viewMode === 'pc') return false;
+        return window.innerHeight > window.innerWidth && window.innerWidth < 640;
+    }
+
+    function getDefaultCameraZ(color = 'w') {
+        const dist = isSmartphoneView() ? 14.2 : 11.2;
+        return color === 'w' ? dist : -dist;
+    }
+
+    function applyViewMode(mode) {
+        viewMode = mode || 'auto';
+        const drawerPanel = document.getElementById('menu-drawer-panel');
+        const videoPanel = document.getElementById('video-call-panel');
+
+        if (viewMode === 'phone') {
+            document.body.classList.add('force-phone-view');
+            if (drawerPanel) {
+                drawerPanel.classList.remove('sm:top-0', 'sm:bottom-0', 'sm:left-auto', 'sm:right-0', 'sm:w-96', 'sm:max-h-screen', 'sm:rounded-none', 'sm:rounded-l-3xl', 'sm:translate-y-0', 'sm:translate-x-full');
+                drawerPanel.classList.add('rounded-t-3xl', 'max-h-[88vh]');
+            }
+            if (videoPanel) {
+                videoPanel.classList.remove('sm:top-20', 'sm:right-4', 'sm:w-64');
+                videoPanel.classList.add('w-44');
+            }
+        } else if (viewMode === 'pc') {
+            document.body.classList.remove('force-phone-view');
+            if (drawerPanel) {
+                drawerPanel.classList.add('sm:top-0', 'sm:bottom-0', 'sm:left-auto', 'sm:right-0', 'sm:w-96', 'sm:max-h-screen', 'sm:rounded-none', 'sm:rounded-l-3xl', 'sm:translate-y-0', 'sm:translate-x-full');
+            }
+            if (videoPanel) {
+                videoPanel.classList.add('sm:top-20', 'sm:right-4', 'sm:w-64');
+            }
+        } else {
+            document.body.classList.remove('force-phone-view');
+            if (drawerPanel) {
+                drawerPanel.classList.add('sm:top-0', 'sm:bottom-0', 'sm:left-auto', 'sm:right-0', 'sm:w-96', 'sm:max-h-screen', 'sm:rounded-none', 'sm:rounded-l-3xl', 'sm:translate-y-0', 'sm:translate-x-full');
+            }
+            if (videoPanel) {
+                videoPanel.classList.add('sm:top-20', 'sm:right-4', 'sm:w-64');
+            }
+        }
+
+        const currentMode = document.getElementById('game-mode')?.value;
+        const targetColor = (currentMode === 'online' && typeof onlineManager !== 'undefined') ? onlineManager.myColor : 'w';
+        if (typeof camera !== 'undefined' && camera) {
+            smoothMoveCamera(targetColor);
+        }
+    }
+
+    function initThree() {
+        const container = document.getElementById('canvas-container');
+
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x2b1c13);
+        scene.fog = new THREE.FogExp2(0x2b1c13, 0.018);
+
+        camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 200);
+        camera.position.set(0, 10.8, getDefaultCameraZ('w'));
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.08;
+        container.appendChild(renderer.domElement);
+
+        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.06;
+        controls.maxPolarAngle = Math.PI / 2 - 0.08;
+        controls.minDistance = 6.5;
+        controls.maxDistance = 25;
+        controls.target.set(0, 0.2, 0);
+
+        setupLights();
+        buildCalmLandscape();
+        buildChessBoard();
+        syncPiecesFromEngine();
+        setupInteraction();
+
+        window.addEventListener('resize', onWindowResize);
+        animate();
+    }
+
+    function setupLights() {
+        const hemiLight = new THREE.HemisphereLight(0xfff8eb, 0x6b8e78, 0.85);
+        hemiLight.position.set(0, 30, 0);
+        scene.add(hemiLight);
+
+        const dirLight = new THREE.DirectionalLight(0xfff1d6, 1.05);
+        dirLight.position.set(11, 18, 9);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 2048;
+        dirLight.shadow.mapSize.height = 2048;
+        dirLight.shadow.camera.near = 2;
+        dirLight.shadow.camera.far = 45;
+        const d = 8.5;
+        dirLight.shadow.camera.left = -d;
+        dirLight.shadow.camera.right = d;
+        dirLight.shadow.camera.top = d;
+        dirLight.shadow.camera.bottom = -d;
+        dirLight.shadow.bias = -0.0005;
+        scene.add(dirLight);
+
+        const rimLight = new THREE.DirectionalLight(0xd9ecff, 0.45);
+        rimLight.position.set(-10, 12, -12);
+        scene.add(rimLight);
+    }
+
+    function buildCalmLandscape() {
+        cloudsGroup = null;
+        waterMesh = null;
+
+        const tableSurfaceGeo = new THREE.CylinderGeometry(75, 75, 0.8, 64);
+        const tableSurfaceMat = new THREE.MeshStandardMaterial({
+            color: 0x3b281c,
+            roughness: 0.72,
+            metalness: 0.04
+        });
+        const tableSurface = new THREE.Mesh(tableSurfaceGeo, tableSurfaceMat);
+        tableSurface.position.y = -0.82;
+        tableSurface.receiveShadow = true;
+        scene.add(tableSurface);
+
+        const plinthGeo = new THREE.BoxGeometry(11.4, 0.45, 11.4);
+        const plinthMat = new THREE.MeshStandardMaterial({
+            color: 0x4b3425,
+            roughness: 0.68
+        });
+        const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+        plinth.position.y = -0.45;
+        plinth.receiveShadow = true;
+        scene.add(plinth);
+    }
+
+    function createFrameCoordinatesTexture() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1024;
+        canvas.height = 1024;
+        const ctx = canvas.getContext('2d');
+
+        ctx.fillStyle = '#3b281c';
+        ctx.fillRect(0, 0, 1024, 1024);
+
+        ctx.strokeStyle = 'rgba(25, 14, 8, 0.25)';
+        ctx.lineWidth = 2;
+        for (let y = 0; y < 1024; y += 6) {
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.bezierCurveTo(340, y + 3, 680, y - 3, 1024, y);
+            ctx.stroke();
+        }
+
+        ctx.strokeStyle = 'rgba(212, 175, 55, 0.55)';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(52, 52, 920, 920);
+
+        ctx.fillStyle = '#e7cfa0';
+        ctx.font = 'bold 26px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        const letters = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+        const boardStart = 84;
+        const boardSpan = 856;
+        const cell = boardSpan / 8;
+
+        for (let i = 0; i < 8; i++) {
+            const pos = boardStart + (i + 0.5) * cell;
+            ctx.fillText(letters[i], pos, 996);
+            ctx.fillText(letters[i], pos, 28);
+            const num = String(8 - i);
+            ctx.fillText(num, 28, pos);
+            ctx.fillText(num, 996, pos);
+        }
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.anisotropy = 4;
+        return tex;
+    }
+
+    function buildChessBoard() {
+        boardGroup = new THREE.Group();
+        piecesGroup = new THREE.Group();
+        highlightsGroup = new THREE.Group();
+
+        const frameTex = createFrameCoordinatesTexture();
+        const frameSideMat = new THREE.MeshStandardMaterial({ color: 0x3b281c, roughness: 0.65 });
+        const frameTopMat = new THREE.MeshStandardMaterial({ map: frameTex, roughness: 0.55 });
+
+        const frameGeo = new THREE.BoxGeometry(10.5, 0.42, 10.5);
+        const frameMesh = new THREE.Mesh(frameGeo, [
+            frameSideMat, frameSideMat,
+            frameTopMat, frameSideMat,
+            frameSideMat, frameSideMat
+        ]);
+        frameMesh.position.y = -0.21;
+        frameMesh.receiveShadow = true;
+        frameMesh.castShadow = true;
+        boardGroup.add(frameMesh);
+
+        const whiteSquareMat = new THREE.MeshStandardMaterial({
+            color: 0xf2efe9,
+            roughness: 0.35,
+            metalness: 0.04
+        });
+        const blackSquareMat = new THREE.MeshStandardMaterial({
+            color: 0x23262d,
+            roughness: 0.42,
+            metalness: 0.08
+        });
+
+        const sqGeo = new THREE.BoxGeometry(SQUARE_SIZE, 0.08, SQUARE_SIZE);
+
+        for (let r = 0; r < 8; r++) {
+            squareMeshes[r] = [];
+            for (let c = 0; c < 8; c++) {
+                const isLight = (r + c) % 2 === 0;
+                const sqMesh = new THREE.Mesh(sqGeo, isLight ? whiteSquareMat : blackSquareMat);
+                const { x, z } = boardToWorld(r, c);
+                sqMesh.position.set(x, 0.01, z);
+                sqMesh.receiveShadow = true;
+                sqMesh.userData = { isSquare: true, r, c };
+                boardGroup.add(sqMesh);
+                squareMeshes[r][c] = sqMesh;
+            }
+        }
+
+        scene.add(boardGroup);
+        scene.add(highlightsGroup);
+        scene.add(piecesGroup);
+    }
+
+    function createPieceMesh(type, color) {
+        const group = new THREE.Group();
+
+        const mainMat = color === 'w'
+            ? new THREE.MeshStandardMaterial({
+                color: 0xf7f4eb,
+                roughness: 0.26,
+                metalness: 0.05
+            })
+            : new THREE.MeshStandardMaterial({
+                color: 0x1a1c20,
+                roughness: 0.22,
+                metalness: 0.18
+            });
+
+        const accentMat = color === 'w'
+            ? new THREE.MeshStandardMaterial({
+                color: 0xd4af37,
+                roughness: 0.3,
+                metalness: 0.75
+            })
+            : new THREE.MeshStandardMaterial({
+                color: 0xb8c0cc,
+                roughness: 0.3,
+                metalness: 0.78
+            });
+
+        const addMesh = (geo, mat, y, rotX = 0, rotY = 0) => {
+            const m = new THREE.Mesh(geo, mat);
+            m.position.y = y;
+            m.rotation.set(rotX, rotY, 0);
+            m.castShadow = true;
+            m.receiveShadow = true;
+            group.add(m);
+            return m;
+        };
+
+        addMesh(new THREE.CylinderGeometry(0.41, 0.45, 0.12, 28), mainMat, 0.06);
+        addMesh(new THREE.TorusGeometry(0.39, 0.022, 12, 28), accentMat, 0.12, Math.PI / 2);
+
+        if (type === 'p') {
+            addMesh(new THREE.CylinderGeometry(0.18, 0.34, 0.52, 24), mainMat, 0.38);
+            addMesh(new THREE.TorusGeometry(0.21, 0.02, 10, 24), accentMat, 0.65, Math.PI / 2);
+            addMesh(new THREE.SphereGeometry(0.22, 24, 20), mainMat, 0.84);
+        } else if (type === 'r') {
+            addMesh(new THREE.CylinderGeometry(0.26, 0.36, 0.68, 24), mainMat, 0.46);
+            addMesh(new THREE.TorusGeometry(0.28, 0.024, 10, 24), accentMat, 0.81, Math.PI / 2);
+            addMesh(new THREE.CylinderGeometry(0.33, 0.29, 0.22, 24), mainMat, 0.93);
+            for (let i = 0; i < 6; i++) {
+                const angle = (i / 6) * Math.PI * 2;
+                const crenel = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.11), mainMat);
+                crenel.position.set(Math.cos(angle) * 0.24, 1.08, Math.sin(angle) * 0.24);
+                crenel.rotation.y = -angle;
+                crenel.castShadow = true;
+                group.add(crenel);
+            }
+        } else if (type === 'n') {
+            addMesh(new THREE.CylinderGeometry(0.24, 0.36, 0.36, 24), mainMat, 0.30);
+            addMesh(new THREE.TorusGeometry(0.26, 0.022, 10, 24), accentMat, 0.49, Math.PI / 2);
+            const neck = addMesh(new THREE.BoxGeometry(0.26, 0.56, 0.34), mainMat, 0.74, -0.22);
+            neck.position.z = -0.03;
+            const head = addMesh(new THREE.BoxGeometry(0.22, 0.24, 0.46), mainMat, 1.02, 0.28);
+            head.position.z = 0.12;
+            [-0.07, 0.07].forEach(dx => {
+                const ear = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.16, 8), accentMat);
+                ear.position.set(dx, 1.18, -0.04);
+                ear.castShadow = true;
+                group.add(ear);
+            });
+            if (color === 'b') group.rotation.y = Math.PI;
+        } else if (type === 'b') {
+            addMesh(new THREE.CylinderGeometry(0.18, 0.35, 0.74, 24), mainMat, 0.49);
+            addMesh(new THREE.TorusGeometry(0.22, 0.022, 10, 24), accentMat, 0.87, Math.PI / 2);
+            const mitre = addMesh(new THREE.SphereGeometry(0.23, 24, 20), mainMat, 1.08);
+            mitre.scale.set(0.92, 1.32, 0.92);
+            addMesh(new THREE.SphereGeometry(0.065, 16, 16), accentMat, 1.40);
+        } else if (type === 'q') {
+            addMesh(new THREE.CylinderGeometry(0.20, 0.38, 0.92, 28), mainMat, 0.58);
+            addMesh(new THREE.TorusGeometry(0.25, 0.025, 12, 28), accentMat, 1.06, Math.PI / 2);
+            addMesh(new THREE.CylinderGeometry(0.30, 0.21, 0.22, 24), mainMat, 1.19);
+            for (let i = 0; i < 8; i++) {
+                const angle = (i / 8) * Math.PI * 2;
+                const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 12), accentMat);
+                pearl.position.set(Math.cos(angle) * 0.25, 1.32, Math.sin(angle) * 0.25);
+                group.add(pearl);
+            }
+            addMesh(new THREE.SphereGeometry(0.08, 16, 16), accentMat, 1.40);
+        } else if (type === 'k') {
+            addMesh(new THREE.CylinderGeometry(0.22, 0.40, 1.02, 28), mainMat, 0.63);
+            addMesh(new THREE.TorusGeometry(0.27, 0.026, 12, 28), accentMat, 1.16, Math.PI / 2);
+            addMesh(new THREE.CylinderGeometry(0.31, 0.23, 0.24, 24), mainMat, 1.30);
+            addMesh(new THREE.BoxGeometry(0.075, 0.26, 0.075), accentMat, 1.54);
+            addMesh(new THREE.BoxGeometry(0.22, 0.075, 0.075), accentMat, 1.56);
+        }
+
+        return group;
+    }
+
+    function addPieceAnimation(mesh, fromR, fromC, toR, toC) {
+        const startPos = boardToWorld(fromR, fromC);
+        const endPos = boardToWorld(toR, toC);
+        mesh.position.set(startPos.x, 0.05, startPos.z);
+        animations.push({
+            mesh,
+            startX: startPos.x,
+            startZ: startPos.z,
+            endX: endPos.x,
+            endZ: endPos.z,
+            progress: 0,
+            duration: 0.26
+        });
+    }
+
+    function syncPiecesFromEngine(animatedMove = null) {
+        while (piecesGroup.children.length > 0) {
+            piecesGroup.remove(piecesGroup.children[0]);
+        }
+        pieceMeshes.length = 0;
+
+        for (let r = 0; r < 8; r++) {
+            for (let c = 0; c < 8; c++) {
+                const p = chess.board[r][c];
+                if (!p) continue;
+                const mesh = createPieceMesh(p.type, p.color);
+                const targetPos = boardToWorld(r, c);
+                mesh.position.set(targetPos.x, 0.05, targetPos.z);
+                mesh.userData = { isPiece: true, r, c, color: p.color, type: p.type };
+
+                if (animatedMove && animatedMove.to.r === r && animatedMove.to.c === c) {
+                    addPieceAnimation(mesh, animatedMove.from.r, animatedMove.from.c, r, c);
+                }
+                if (animatedMove && animatedMove.castling === 'K' && r === animatedMove.from.r && c === 5) {
+                    addPieceAnimation(mesh, r, 7, r, 5);
+                } else if (animatedMove && animatedMove.castling === 'Q' && r === animatedMove.from.r && c === 3) {
+                    addPieceAnimation(mesh, r, 0, r, 3);
+                }
+
+                piecesGroup.add(mesh);
+                pieceMeshes.push(mesh);
+            }
+        }
+    }
+
+    function updateHighlights() {
+        while (highlightsGroup.children.length > 0) {
+            highlightsGroup.remove(highlightsGroup.children[0]);
+        }
+
+        if (chess.lastMove) {
+            [chess.lastMove.from, chess.lastMove.to].forEach((sq, idx) => {
+                const { x, z } = boardToWorld(sq.r, sq.c);
+                const lastGeo = new THREE.PlaneGeometry(SQUARE_SIZE * 0.94, SQUARE_SIZE * 0.94);
+                const lastMat = new THREE.MeshBasicMaterial({
+                    color: 0xe9c46a,
+                    transparent: true,
+                    opacity: idx === 0 ? 0.22 : 0.34,
+                    side: THREE.DoubleSide
+                });
+                const plane = new THREE.Mesh(lastGeo, lastMat);
+                plane.rotation.x = -Math.PI / 2;
+                plane.position.set(x, 0.052, z);
+                highlightsGroup.add(plane);
+            });
+        }
+
+        if (selectedSquare) {
+            const { x, z } = boardToWorld(selectedSquare.r, selectedSquare.c);
+            const selGeo = new THREE.RingGeometry(0.36, 0.48, 32);
+            const selMat = new THREE.MeshBasicMaterial({ color: 0xd4af37, side: THREE.DoubleSide });
+            const ring = new THREE.Mesh(selGeo, selMat);
+            ring.rotation.x = -Math.PI / 2;
+            ring.position.set(x, 0.056, z);
+            highlightsGroup.add(ring);
+        }
+
+        currentLegalMoves.forEach(move => {
+            const { x, z } = boardToWorld(move.to.r, move.to.c);
+            if (move.capture) {
+                const capGeo = new THREE.RingGeometry(0.38, 0.48, 32);
+                const capMat = new THREE.MeshBasicMaterial({ color: 0xd9534f, side: THREE.DoubleSide });
+                const ring = new THREE.Mesh(capGeo, capMat);
+                ring.rotation.x = -Math.PI / 2;
+                ring.position.set(x, 0.057, z);
+                highlightsGroup.add(ring);
+            } else {
+                const dotGeo = new THREE.CircleGeometry(0.16, 24);
+                const dotMat = new THREE.MeshBasicMaterial({
+                    color: 0x3b8c6e,
+                    transparent: true,
+                    opacity: 0.85
+                });
+                const dot = new THREE.Mesh(dotGeo, dotMat);
+                dot.rotation.x = -Math.PI / 2;
+                dot.position.set(x, 0.057, z);
+                highlightsGroup.add(dot);
+            }
+        });
+
+        if (chess.isInCheck(chess.turn)) {
+            const kingPos = chess.findKing(chess.turn);
+            if (kingPos) {
+                const { x, z } = boardToWorld(kingPos.r, kingPos.c);
+                const warnGeo = new THREE.CircleGeometry(0.52, 32);
+                const warnMat = new THREE.MeshBasicMaterial({
+                    color: 0xe63946,
+                    transparent: true,
+                    opacity: 0.55
+                });
+                const warn = new THREE.Mesh(warnGeo, warnMat);
+                warn.rotation.x = -Math.PI / 2;
+                warn.position.set(x, 0.055, z);
+                highlightsGroup.add(warn);
+            }
+        }
+    }
+
+    /**
+     * =========================================================================
+     * 5. INTERACȚIUNE RAYCASTER ȘI FLUXUL PARTIDEI (LOCAL, AI & ONLINE)
+     * =========================================================================
+     */
+    function setupInteraction() {
+        const raycaster = new THREE.Raycaster();
+        const pointer = new THREE.Vector2();
+        let downPos = { x: 0, y: 0 };
+
+        const domElem = renderer.domElement;
+
+        domElem.addEventListener('pointerdown', (e) => {
+            downPos = { x: e.clientX, y: e.clientY };
+        });
+
+        domElem.addEventListener('pointerup', (e) => {
+            const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+            if (dist > 8 || isAIThinking) return;
+
+            const status = chess.getGameStatus();
+            if (status.over) return;
+
+            const mode = document.getElementById('game-mode').value;
+            if (mode.startsWith('ai') && chess.turn === 'b') return;
+
+            if (mode === 'online') {
+                if (!onlineManager.isConnected) {
+                    showToast(t('toastWaitFriend'));
+                    return;
+                }
+                if (chess.turn !== onlineManager.myColor) {
+                    return;
+                }
+            }
+
+            const rect = domElem.getBoundingClientRect();
+            pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+            pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+            raycaster.setFromCamera(pointer, camera);
+
+            const allTargets = [...piecesGroup.children, ...squareMeshes.flat()];
+            const intersects = raycaster.intersectObjects(allTargets, true);
+
+            if (intersects.length > 0) {
+                let obj = intersects[0].object;
+                while (obj && !obj.userData.isPiece && !obj.userData.isSquare) {
+                    obj = obj.parent;
+                }
+                if (obj) {
+                    handleSquareClick(obj.userData.r, obj.userData.c);
+                }
+            }
+        });
+    }
+
+    function handleSquareClick(r, c) {
+        if (selectedSquare) {
+            const chosenMove = currentLegalMoves.find(m => m.to.r === r && m.to.c === c);
+            if (chosenMove) {
+                if (chosenMove.promotion) {
+                    pendingPromotionMove = chosenMove;
+                    openPromotionModal(chess.turn);
+                    return;
+                }
+                executeMove(chosenMove);
+                return;
+            }
+        }
+
+        const clickedPiece = chess.board[r][c];
+        if (clickedPiece && clickedPiece.color === chess.turn) {
+            selectedSquare = { r, c };
+            currentLegalMoves = chess.getLegalMovesForSquare(r, c);
+            soundManager.playSelect();
+            updateHighlights();
+        } else {
+            selectedSquare = null;
+            currentLegalMoves = [];
+            updateHighlights();
+        }
+    }
+
+    function executeMove(move, promoChoice = 'q', isRemoteMove = false) {
+        const isCapture = Boolean(move.capture);
+        chess.makeMove(move, promoChoice);
+
+        selectedSquare = null;
+        currentLegalMoves = [];
+
+        syncPiecesFromEngine(move);
+        updateHighlights();
+        updateUI();
+
+        const mode = document.getElementById('game-mode').value;
+
+        if (mode === 'online' && !isRemoteMove) {
+            onlineManager.sendMove(move, promoChoice);
+        }
+
+        const status = chess.getGameStatus();
+
+        if (status.over) {
+            if (status.type === 'checkmate') {
+                soundManager.playVictoryTrumpets();
+                const winnerText = status.winner === 'w' ? t('whiteWonSub') : t('blackWonSub');
+                showGameOverModal(t('checkmateTitle'), winnerText, '🏆');
+            } else {
+                soundManager.playMove();
+                const reason = status.type === 'draw-material'
+                    ? t('drawMaterialSub')
+                    : t('drawStalemateSub');
+                showGameOverModal(t('drawTitle'), reason, '🤝');
+            }
+            return;
+        }
+
+        if (status.inCheck) {
+            soundManager.playCheck();
+        } else if (isCapture) {
+            soundManager.playCapture();
+        } else {
+            soundManager.playMove();
+        }
+
+        if (mode === 'pvp' && autoRotateCamera) {
+            smoothMoveCamera(chess.turn);
+        }
+
+        if (mode.startsWith('ai') && chess.turn === 'b') {
+            isAIThinking = true;
+            document.getElementById('status-text').textContent = t('aiThinking');
+            setTimeout(() => {
+                const aiMove = chess.getBestAIMove(mode);
+                isAIThinking = false;
+                if (aiMove) {
+                    executeMove(aiMove, 'q');
+                }
+            }, 420);
+        }
+    }
+
+    function smoothMoveCamera(color) {
+        const targetZ = getDefaultCameraZ(color);
+        cameraAnim = {
+            startX: camera.position.x,
+            startY: camera.position.y,
+            startZ: camera.position.z,
+            endX: 0,
+            endY: 10.8,
+            endZ: targetZ,
+            progress: 0,
+            duration: 0.65
+        };
+    }
+
+    /**
+     * =========================================================================
+     * 6. SERTAR MENIU UNIC + DRAG & DROP VIDEO + QR CODE AUTOMAT + UI
+     * =========================================================================
+     */
+    function openMenuDrawer() {
+        const overlay = document.getElementById('menu-drawer-overlay');
+        const backdrop = document.getElementById('menu-drawer-backdrop');
+        const panel = document.getElementById('menu-drawer-panel');
+
+        overlay.classList.remove('hidden');
+        requestAnimationFrame(() => {
+            backdrop.classList.remove('opacity-0');
+            backdrop.classList.add('opacity-100');
+            panel.classList.remove('translate-y-full', 'sm:translate-x-full');
+            panel.classList.add('translate-y-0', 'sm:translate-x-0');
+        });
+    }
+
+    function closeMenuDrawer() {
+        const overlay = document.getElementById('menu-drawer-overlay');
+        const backdrop = document.getElementById('menu-drawer-backdrop');
+        const panel = document.getElementById('menu-drawer-panel');
+
+        backdrop.classList.remove('opacity-100');
+        backdrop.classList.add('opacity-0');
+        panel.classList.remove('translate-y-0', 'sm:translate-x-0');
+        panel.classList.add('translate-y-full', 'sm:translate-x-full');
+
+        setTimeout(() => {
+            overlay.classList.add('hidden');
+        }, 260);
+    }
+
+    function initDraggableVideoPanel() {
+        const panel = document.getElementById('video-call-panel');
+        const handle = document.getElementById('video-drag-handle');
+        const resetBtn = document.getElementById('btn-reset-video-pos');
+
+        let isDragging = false;
+        let offsetX = 0;
+        let offsetY = 0;
+
+        const clampPosition = (left, top) => {
+            const margin = 8;
+            const rect = panel.getBoundingClientRect();
+            const width = rect.width || 180;
+            const height = rect.height || 150;
+            const maxX = Math.max(margin, window.innerWidth - width - margin);
+            const maxY = Math.max(margin, window.innerHeight - height - margin);
+            return {
+                left: Math.min(Math.max(margin, left), maxX),
+                top: Math.min(Math.max(margin, top), maxY)
+            };
+        };
+
+        handle.addEventListener('pointerdown', (e) => {
+            if (e.target.closest('button')) return;
+            const rect = panel.getBoundingClientRect();
+            isDragging = true;
+            offsetX = e.clientX - rect.left;
+            offsetY = e.clientY - rect.top;
+            panel.style.right = 'auto';
+            panel.style.bottom = 'auto';
+            panel.style.left = `${rect.left}px`;
+            panel.style.top = `${rect.top}px`;
+            handle.setPointerCapture(e.pointerId);
+        });
+
+        handle.addEventListener('pointermove', (e) => {
+            if (!isDragging) return;
+            const pos = clampPosition(e.clientX - offsetX, e.clientY - offsetY);
+            panel.style.left = `${pos.left}px`;
+            panel.style.top = `${pos.top}px`;
+        });
+
+        const stopDrag = (e) => {
+            if (!isDragging) return;
+            isDragging = false;
+            try {
+                if (e && handle.hasPointerCapture && handle.hasPointerCapture(e.pointerId)) {
+                    handle.releasePointerCapture(e.pointerId);
+                }
+            } catch (_) {}
+        };
+
+        handle.addEventListener('pointerup', stopDrag);
+        handle.addEventListener('pointercancel', stopDrag);
+
+        resetBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            panel.style.left = '';
+            panel.style.bottom = '';
+            panel.style.top = '';
+            panel.style.right = '';
+        });
+
+        window.addEventListener('resize', () => {
+            if (panel.style.left) {
+                const currentLeft = parseFloat(panel.style.left) || 8;
+                const currentTop = parseFloat(panel.style.top) || 64;
+                const pos = clampPosition(currentLeft, currentTop);
+                panel.style.left = `${pos.left}px`;
+                panel.style.top = `${pos.top}px`;
+            }
+        });
+    }
+
+    function generateInviteQRCode(url) {
+        const qrBox = document.getElementById('invite-qr-box');
+        if (!qrBox || !url) return;
+        qrBox.innerHTML = '';
+
+        if (typeof QRCode !== 'undefined') {
+            new QRCode(qrBox, {
+                text: url,
+                width: 152,
+                height: 152,
+                colorDark: '#0f172a',
+                colorLight: '#ffffff',
+                correctLevel: QRCode.CorrectLevel.M
+            });
+        }
+    }
+
+    function downloadInviteQRCode() {
+        const qrBox = document.getElementById('invite-qr-box');
+        if (!qrBox) return;
+
+        const canvas = qrBox.querySelector('canvas');
+        const img = qrBox.querySelector('img');
+        let dataUrl = null;
+
+        if (canvas) {
+            dataUrl = canvas.toDataURL('image/png');
+        } else if (img && img.src) {
+            dataUrl = img.src;
+        }
+
+        if (!dataUrl) return;
+
+        const link = document.createElement('a');
+        link.href = dataUrl;
+        link.download = `sah-3d-invitatie-${onlineManager.roomId || 'camera'}.png`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        showToast(t('toastQrDownloaded'));
+    }
+
+    let toastTimeout = null;
+    function showToast(message) {
+        const banner = document.getElementById('toast-banner');
+        const text = document.getElementById('toast-text');
+        text.textContent = message;
+        banner.classList.remove('hidden');
+        if (toastTimeout) clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(() => {
+            banner.classList.add('hidden');
+        }, 3800);
+    }
+
+    function showVideoCallPanel(visible) {
+        const panel = document.getElementById('video-call-panel');
+        if (!panel) return;
+        if (visible) {
+            panel.classList.remove('hidden');
+        } else {
+            panel.classList.add('hidden');
+        }
+    }
+
+    function updateOnlineUIState(state) {
+        const badge = document.getElementById('online-badge');
+        const card = document.getElementById('online-status-card');
+        const dot = document.getElementById('online-dot');
+        const connLabel = document.getElementById('online-conn-label');
+        const roleLabel = document.getElementById('online-role-label');
+        const modalStatus = document.getElementById('invite-modal-status');
+
+        if (state === 'off') {
+            badge.classList.add('hidden');
+            card.classList.add('hidden');
+            showVideoCallPanel(false);
+            return;
+        }
+
+        badge.classList.remove('hidden');
+        card.classList.remove('hidden');
+        showVideoCallPanel(true);
+
+        if (state === 'waiting') {
+            dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse';
+            connLabel.textContent = t('onlineWaiting');
+            roleLabel.textContent = t('onlineRoleHost');
+            if (modalStatus) modalStatus.textContent = t('inviteModalStatus');
+        } else if (state === 'connecting') {
+            dot.className = 'w-2.5 h-2.5 rounded-full bg-sky-500 animate-pulse';
+            connLabel.textContent = t('onlineConnecting');
+            roleLabel.textContent = t('onlineRoleGuest');
+        } else if (state === 'connected') {
+            dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
+            connLabel.textContent = t('onlineConnected');
+            roleLabel.textContent = onlineManager.myColor === 'w'
+                ? t('onlineRoleBothWhite')
+                : t('onlineRoleBothBlack');
+        } else if (state === 'disconnected') {
+            dot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
+            connLabel.textContent = t('onlineDisconnected');
+            roleLabel.textContent = t('onlineRoleLeft');
+        }
+    }
+
+    function updateUI() {
+        const indicator = document.getElementById('turn-indicator');
+        const statusText = document.getElementById('status-text');
+        const checkBadge = document.getElementById('check-badge');
+        const undoBtn = document.getElementById('btn-undo');
+        const mode = document.getElementById('game-mode').value;
+
+        if (chess.turn === 'w') {
+            indicator.style.backgroundColor = '#f7f4eb';
+            indicator.style.borderColor = '#c5a059';
+            statusText.textContent = mode === 'online'
+                ? (onlineManager.myColor === 'w' ? t('yourTurnWhite') : t('oppTurnWhite'))
+                : t('turnWhite');
+        } else {
+            indicator.style.backgroundColor = '#1a1c20';
+            indicator.style.borderColor = '#94a3b8';
+            statusText.textContent = mode === 'online'
+                ? (onlineManager.myColor === 'b' ? t('yourTurnBlack') : t('oppTurnBlack'))
+                : t('turnBlack');
+        }
+
+        if (mode === 'online' && !onlineManager.isConnected) {
+            statusText.textContent = onlineManager.isHost
+                ? t('waitingOpponentLink')
+                : t('connectingToHost');
+        }
+
+        const status = chess.getGameStatus();
+        if (!status.over && status.inCheck) {
+            checkBadge.classList.remove('hidden');
+        } else {
+            checkBadge.classList.add('hidden');
+        }
+
+        const capWhiteStr = chess.captured.w.map(tPiece => PIECE_SYMBOLS.b[tPiece]).join(' ');
+        const capBlackStr = chess.captured.b.map(tPiece => PIECE_SYMBOLS.w[tPiece]).join(' ');
+        document.getElementById('captured-by-white').textContent = capWhiteStr || '—';
+        document.getElementById('captured-by-black').textContent = capBlackStr || '—';
+
+        undoBtn.disabled = chess.history.length === 0 || isAIThinking || mode === 'online';
+    }
+
+    function openPromotionModal(color = 'w') {
+        document.getElementById('promo-icon-q').textContent = PIECE_SYMBOLS[color].q;
+        document.getElementById('promo-icon-r').textContent = PIECE_SYMBOLS[color].r;
+        document.getElementById('promo-icon-b').textContent = PIECE_SYMBOLS[color].b;
+        document.getElementById('promo-icon-n').textContent = PIECE_SYMBOLS[color].n;
+        const modal = document.getElementById('promotion-modal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+    }
+
+    function closePromotionModal() {
+        const modal = document.getElementById('promotion-modal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+    }
+
+    function openInviteModal(url) {
+        const modal = document.getElementById('invite-modal');
+        const input = document.getElementById('invite-link-input');
+        const warn = document.getElementById('invite-file-warning');
+        input.value = url;
+        generateInviteQRCode(url);
+
+        if (window.location.protocol === 'file:') {
+            warn.classList.remove('hidden');
+        } else {
+            warn.classList.add('hidden');
+        }
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+    }
+
+    function closeInviteModal() {
+        const modal = document.getElementById('invite-modal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+    }
+
+    function showGameOverModal(title, subtitle, icon) {
+        document.getElementById('gameover-title').textContent = title;
+        document.getElementById('gameover-subtitle').textContent = subtitle;
+        document.getElementById('gameover-icon').textContent = icon;
+        const modal = document.getElementById('gameover-modal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+    }
+
+    function hideGameOverModal() {
+        const modal = document.getElementById('gameover-modal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+    }
+
+    function resetGameLocalOnly() {
+        isAIThinking = false;
+        selectedSquare = null;
+        currentLegalMoves = [];
+        pendingPromotionMove = null;
+        chess.reset();
+        syncPiecesFromEngine();
+        updateHighlights();
+        updateUI();
+        hideGameOverModal();
+        closePromotionModal();
+    }
+
+    function resetGame() {
+        resetGameLocalOnly();
+        const mode = document.getElementById('game-mode').value;
+        if (mode === 'online' && onlineManager.isConnected) {
+            onlineManager.sendReset();
+        }
+    }
+
+    function copyTextToClipboard(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(text).then(() => {
+                showToast(t('toastLinkCopied'));
+            }).catch(() => {});
+        } else {
+            const input = document.getElementById('invite-link-input');
+            input.select();
+            document.execCommand('copy');
+            showToast(t('toastLinkCopied'));
+        }
+    }
+
+    function startHostingOnlineGame() {
+        document.getElementById('game-mode').value = 'online';
+        resetGameLocalOnly();
+        smoothMoveCamera('w');
+        onlineManager.createRoom((inviteUrl) => {
+            openInviteModal(inviteUrl);
+            copyTextToClipboard(inviteUrl);
+            updateUI();
+        });
+    }
+
+    // Evenimente Sertar Unic Meniu
+    document.getElementById('btn-open-menu').addEventListener('click', () => {
+        soundManager.playSelect();
+        openMenuDrawer();
+    });
+    document.getElementById('btn-close-menu').addEventListener('click', closeMenuDrawer);
+    document.getElementById('menu-drawer-backdrop').addEventListener('click', closeMenuDrawer);
+
+    document.getElementById('view-device-select').addEventListener('change', (e) => {
+        soundManager.playSelect();
+        applyViewMode(e.target.value);
+    });
+
+    // Selector limbă
+    document.getElementById('language-select').addEventListener('change', (e) => {
+        applyTranslations(e.target.value);
+    });
+
+    // Evenimente Panou Video și Permisiuni Audio/Video
+    document.getElementById('btn-open-video-panel').addEventListener('click', async () => {
+        soundManager.playSelect();
+        closeMenuDrawer();
+        showVideoCallPanel(true);
+        await onlineManager.requestLocalMedia();
+    });
+
+    document.getElementById('btn-toggle-video-minimize').addEventListener('click', () => {
+        const body = document.getElementById('video-call-body');
+        const btn = document.getElementById('btn-toggle-video-minimize');
+        const isHidden = body.classList.toggle('hidden');
+        btn.textContent = isHidden ? '+' : '—';
+    });
+
+    document.getElementById('btn-toggle-mic').addEventListener('click', () => {
+        onlineManager.toggleMicrophone();
+    });
+
+    document.getElementById('btn-toggle-cam').addEventListener('click', () => {
+        onlineManager.toggleCamera();
+    });
+
+    document.getElementById('btn-request-media').addEventListener('click', async () => {
+        showToast(t('toastRequestingMedia'));
+        const stream = await onlineManager.requestLocalMedia();
+        if (stream) {
+            showToast(t('toastMediaGranted'));
+        }
+    });
+
+    document.getElementById('btn-modal-grant-media').addEventListener('click', async () => {
+        const stream = await onlineManager.requestLocalMedia();
+        if (stream) {
+            showToast(t('toastMediaGranted'));
+        }
+    });
+
+    // Evenimente butoane Meniu
+    document.getElementById('btn-invite-friend').addEventListener('click', () => {
+        soundManager.playSelect();
+        closeMenuDrawer();
+        if (onlineManager.roomId && onlineManager.isHost) {
+            const url = onlineManager.getInviteUrl(onlineManager.roomId);
+            openInviteModal(url);
+            copyTextToClipboard(url);
+        } else {
+            startHostingOnlineGame();
+        }
+    });
+
+    document.getElementById('btn-copy-invite-modal').addEventListener('click', () => {
+        const val = document.getElementById('invite-link-input').value;
+        copyTextToClipboard(val);
+    });
+
+    document.getElementById('btn-download-qr').addEventListener('click', downloadInviteQRCode);
+
+    document.getElementById('btn-copy-link-mini').addEventListener('click', () => {
+        if (onlineManager.roomId) {
+            const url = onlineManager.getInviteUrl(onlineManager.roomId);
+            copyTextToClipboard(url);
+        }
+    });
+
+    document.getElementById('btn-close-invite').addEventListener('click', closeInviteModal);
+
+    document.querySelectorAll('.promo-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const pieceType = btn.getAttribute('data-piece');
+            closePromotionModal();
+            if (pendingPromotionMove) {
+                const move = pendingPromotionMove;
+                pendingPromotionMove = null;
+                executeMove(move, pieceType);
+            }
+        });
+    });
+
+    document.getElementById('btn-sound').addEventListener('click', () => {
+        const isOn = soundManager.toggle();
+        document.getElementById('icon-sound-on').classList.toggle('hidden', !isOn);
+        document.getElementById('icon-sound-off').classList.toggle('hidden', isOn);
+        document.getElementById('sound-state-label').textContent = isOn ? t('soundOnLabel') : t('soundOffLabel');
+        if (isOn) soundManager.playSelect();
+    });
+
+    document.getElementById('btn-test-trumpet').addEventListener('click', () => {
+        soundManager.playVictoryTrumpets();
+    });
+
+    document.getElementById('btn-replay-fanfare').addEventListener('click', () => {
+        soundManager.playVictoryTrumpets();
+    });
+
+    document.getElementById('btn-undo').addEventListener('click', () => {
+        const mode = document.getElementById('game-mode').value;
+        if (isAIThinking || mode === 'online') return;
+        if (mode.startsWith('ai') && chess.turn === 'w' && chess.history.length >= 2) {
+            chess.undo();
+            chess.undo();
+        } else {
+            chess.undo();
+        }
+        selectedSquare = null;
+        currentLegalMoves = [];
+        syncPiecesFromEngine();
+        updateHighlights();
+        updateUI();
+        soundManager.playSelect();
+        closeMenuDrawer();
+    });
+
+    document.getElementById('btn-camera-reset').addEventListener('click', () => {
+        const mode = document.getElementById('game-mode').value;
+        const targetColor = (mode === 'online') ? onlineManager.myColor : 'w';
+        smoothMoveCamera(targetColor);
+        closeMenuDrawer();
+    });
+
+    document.getElementById('btn-auto-rotate').addEventListener('click', () => {
+        autoRotateCamera = !autoRotateCamera;
+        document.getElementById('auto-rotate-label').textContent =
+            autoRotateCamera ? t('autoRotateOn') : t('autoRotateOff');
+    });
+
+    document.getElementById('btn-new-game').addEventListener('click', () => {
+        soundManager.playSelect();
+        resetGame();
+        closeMenuDrawer();
+    });
+
+    document.getElementById('btn-modal-new-game').addEventListener('click', () => {
+        soundManager.playSelect();
+        resetGame();
+    });
+
+    document.getElementById('game-mode').addEventListener('change', (e) => {
+        const newMode = e.target.value;
+        if (newMode === 'online') {
+            closeMenuDrawer();
+            startHostingOnlineGame();
+        } else {
+            onlineManager.destroy();
+            updateOnlineUIState('off');
+            const cleanUrl = window.location.origin + window.location.pathname;
+            window.history.replaceState({}, '', cleanUrl);
+            smoothMoveCamera('w');
+            resetGameLocalOnly();
+        }
+    });
+
+    /**
+     * =========================================================================
+     * 7. BUCLA DE RANDARE ȘI ANIMAȚII
+     * =========================================================================
+     */
+    const clock = new THREE.Clock();
+
+    function animate() {
+        requestAnimationFrame(animate);
+        const delta = clock.getDelta();
+        const elapsed = clock.getElapsedTime();
+
+        if (cloudsGroup) {
+            cloudsGroup.children.forEach(cloud => {
+                cloud.position.x += cloud.userData.speed * delta;
+                if (cloud.position.x > 45) cloud.position.x = -45;
+            });
+        }
+
+        if (waterMesh) {
+            waterMesh.position.y = -0.32 + Math.sin(elapsed * 1.2) * 0.012;
+        }
+
+        if (cameraAnim) {
+            cameraAnim.progress += delta / cameraAnim.duration;
+            if (cameraAnim.progress >= 1) {
+                camera.position.set(cameraAnim.endX, cameraAnim.endY, cameraAnim.endZ);
+                controls.target.set(0, 0.2, 0);
+                cameraAnim = null;
+            } else {
+                const t = cameraAnim.progress;
+                const ease = 1 - Math.pow(1 - t, 3);
+                camera.position.set(
+                    cameraAnim.startX + (cameraAnim.endX - cameraAnim.startX) * ease,
+                    cameraAnim.startY + (cameraAnim.endY - cameraAnim.startY) * ease,
+                    cameraAnim.startZ + (cameraAnim.endZ - cameraAnim.startZ) * ease
+                );
+                controls.target.set(0, 0.2, 0);
+            }
+        }
+
+        for (let i = animations.length - 1; i >= 0; i--) {
+            const anim = animations[i];
+            anim.progress += delta / anim.duration;
+            if (anim.progress >= 1) {
+                anim.mesh.position.set(anim.endX, 0.05, anim.endZ);
+                animations.splice(i, 1);
+            } else {
+                const t = anim.progress;
+                const ease = 1 - Math.pow(1 - t, 3);
+                const x = anim.startX + (anim.endX - anim.startX) * ease;
+                const z = anim.startZ + (anim.endZ - anim.startZ) * ease;
+                const arcHeight = Math.sin(t * Math.PI) * 0.55;
+                anim.mesh.position.set(x, 0.05 + arcHeight, z);
+            }
+        }
+
+        controls.update();
+        renderer.render(scene, camera);
+    }
+
+    function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    window.onload = function () {
+        initThree();
+        initDraggableVideoPanel();
+        applyTranslations('ro');
+
+        const params = new URLSearchParams(window.location.search);
+        const roomParam = params.get('room');
+        if (roomParam) {
+            document.getElementById('game-mode').value = 'online';
+            onlineManager.joinRoom(roomParam);
+        }
+
+        updateUI();
+    };
+    </script>
+</body>
+</html>
